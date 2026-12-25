@@ -6,17 +6,17 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 
 | How you talk to the bot | What happens |
 | --- | --- |
-| Any message in a channel | The bot reads the message and replies with an answer. A ping is not needed. |
+| Any message in a channel | The bot reads the message and saves it to memory. It does not reply. |
 | Ping the bot in a message | The bot answers the rest of the message. A ping with no text also gets an answer. |
 | Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
 | `/forget` | Clears the stored chat memory for the current channel. Your message is only visible to you. |
 
-The bot ignores messages from itself and from other bots. It does not answer direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+The bot only replies when you ping it or reply to one of its messages. It reads other channel messages to keep its memory, but it stays quiet. The bot ignores messages from itself and from other bots. It does not answer direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
 
 ## Memory
 
-The bot keeps a chat memory for each channel. It saves every message it reads and every answer it sends in a local database file, `aegis9_memory.db` by default. The memory lasts across bot restarts. The stored history has no size limit and old messages are not deleted, unless you run `/forget` or delete the file.
+The bot keeps a chat memory for each channel. It saves every channel message it reads and every answer it sends in a local database file, `aegis9_memory.db` by default. The memory lasts across bot restarts. The stored history has no size limit and old messages are not deleted, unless you run `/forget` or delete the file.
 
 The model has a finite context window, so each answer uses only the newest stored messages that fit in `MEMORY_MAX_CHARS` characters (12,000 by default). If you run the bot on a host, put `MEMORY_DB_PATH` on a disk that lasts, not on a temporary disk.
 

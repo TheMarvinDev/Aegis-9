@@ -142,18 +142,27 @@ class AegisClient(discord.Client):
 
         mentioned = any(user.id == self.user.id for user in message.mentions)
         text = self._message_text(message)
-        if not text and not mentioned:
+        reply_target = await self._reply_target(message)
+        channel_id = message.channel.id
+        author = self._author_name(message.author)
+
+        if not mentioned and reply_target is None:
+            if text:
+                try:
+                    async with self._lock_for(channel_id):
+                        await self.memory.add(channel_id, "user", author, text)
+                except Exception:
+                    log.exception("Could not save the chat message")
             return
+
         if not text:
             text = PING_ONLY_TEXT
 
-        author = self._author_name(message.author)
         plain_line = f"{author}: {text}"
 
-        context = await self._reply_context(message)
+        context = self._reply_context(reply_target)
         prompt = f"{context}\n\n{plain_line}" if context else plain_line
 
-        channel_id = message.channel.id
         log.info(
             "Answering message from %s in #%s.",
             message.author,
@@ -216,23 +225,30 @@ class AegisClient(discord.Client):
 
         return content.strip()
 
-    async def _reply_context(self, message: discord.Message) -> str:
+    async def _reply_target(
+        self, message: discord.Message
+    ) -> discord.Message | None:
         reference = message.reference
         if reference is None:
-            return ""
+            return None
 
         target = reference.resolved
         if target is None and reference.message_id is not None:
             try:
                 target = await message.channel.fetch_message(reference.message_id)
             except discord.HTTPException:
-                return ""
+                return None
 
         if not isinstance(target, discord.Message) or self.user is None:
-            return ""
+            return None
         if target.author.id != self.user.id:
-            return ""
+            return None
+        return target
 
+    @staticmethod
+    def _reply_context(target: discord.Message | None) -> str:
+        if target is None:
+            return ""
         text = (target.content or "").strip()
         if not text:
             return ""
