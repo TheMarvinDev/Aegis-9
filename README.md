@@ -1,6 +1,6 @@
 # Aegis-9
 
-Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python. The repository also includes a static crimson-themed web chat interface. See [Web interface](#web-interface).
+Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python. The repository also includes a crimson-themed web chat interface that calls Qwen through a Cloudflare Worker. See [Web interface](#web-interface).
 
 ## Commands and chat
 
@@ -39,25 +39,64 @@ Each message the bot reads is sent to the model and uses tokens. Use the bot in 
 
 ## Web interface
 
-The repository includes a responsive, static web chat interface for AEGIS-9. It recreates the classic dark chat layout with a crimson theme: sidebar chat history, model selector, alternating message bands, Markdown with highlighted code blocks, starter cards, and simulated streaming with a stop button.
+The repository includes a responsive crimson web chat interface for AEGIS-9. It recreates the classic dark chat layout with a crimson theme: sidebar chat history, model selector, alternating message bands, Markdown with highlighted code blocks, starter cards, and a stop button. Answers come from **Qwen** through a small Cloudflare Worker. The API key stays on the server.
 
-The web interface has no dependencies and makes no network calls. All chats and settings stay in the browser's localStorage (`aegis9.chat.state.v1`). Responses are simulated locally; the page does not call the Qwen API or Discord.
+The page is static and has no dependencies. It stores chats and settings in the browser's localStorage (`aegis9.chat.state.v1`). When you send a message, it posts the recent conversation to `/api/chat` on the same site. The Worker in `worker.js` adds the AEGIS-9 system prompt and calls the OpenAI-compatible Qwen endpoint. The browser never sees `QWEN_API_KEY`.
 
-Run it locally from the repository root:
+If `/api/chat` is not available (for example on `python3 -m http.server`), the page falls back to local demo answers and marks the reply as a local demo reply.
+
+### Deploy on Cloudflare Workers
+
+The repository is set up for Workers Builds. `wrangler.jsonc` declares the Worker `aegis-9`, uses `worker.js` as the entry point, and serves the static website from the repository root. `.assetsignore` keeps the Worker, Python bot, and configuration files out of the public website files.
+
+If the Worker is already connected to this GitHub repository (Workers Builds):
+
+1. Open the Worker `aegis-9` in the Cloudflare dashboard: **Workers & Pages -> aegis-9 -> Settings -> Variables and Secrets**.
+2. Add `QWEN_API_KEY` as a **Secret**. Use the same Inferway key as the bot. This is required.
+3. Optional variables: `QWEN_BASE_URL` (default `https://api.inferway.ai/v1`), `QWEN_MODEL` (default `qwen/qwen4-35b-a3b-uncensored`), `QWEN_MAX_TOKENS` (default `1200`), and `QWEN_REASONING_EFFORT` (default `none`).
+4. Save the variables and retry the latest deployment if the dashboard asks for a new deploy. Each push to `main` runs `npx wrangler deploy` and deploys the website and `/api/chat` together.
+5. Open the Worker URL from the dashboard and send a message.
+
+To connect a new Worker: open **Workers & Pages**, select **Create application**, then **Import a repository** / **Connect to Git**, choose `TheMarvinDev/Aegis-9`, keep the default deploy command `npx wrangler deploy`, and leave the build command empty. Then add `QWEN_API_KEY` as a Secret before testing chat.
+
+Keep `QWEN_API_KEY` as an encrypted Secret. Never put it in `index.html`, `app.js`, `worker.js`, or any other file in the repository. For preview builds, add the secret to the preview environment too if you want live preview chat.
+
+The `/api/chat` endpoint is public to anyone who visits the site. For a public deployment, add Cloudflare rate limiting or Turnstile if you want to control usage. The Worker limits request size, message count, and output tokens.
+
+### Run locally
+
+Static preview (uses the local demo fallback):
 
 ```bash
 python3 -m http.server 8000
 ```
 
-Then open http://localhost:8000. You can also host the folder on any static web host.
+Then open http://localhost:8000.
+
+To run the full Worker locally with Wrangler, create a `.dev.vars` file in the project root. It is gitignored.
+
+```dotenv
+QWEN_API_KEY=inferway_your_api_key
+```
+
+Then run:
+
+```bash
+npx wrangler dev --port 8788
+```
+
+Open http://localhost:8788. You can add the optional Qwen variables to `.dev.vars` too. Never commit `.dev.vars`.
 
 Web files:
 
 - `index.html` — page shell, dialogs, inline icon and logo fallback.
 - `styles.css` — crimson theme, layout and responsive rules.
 - `markdown.js` — safe Markdown renderer and syntax highlighter.
-- `responses.js` — starter cards and simulated answers for Core and Redline.
-- `app.js` — state, localStorage, chat list, streaming, copy and dialogs.
+- `responses.js` — starter cards and local fallback answers for Core and Redline.
+- `app.js` — state, localStorage, chat list, Qwen request, streaming, copy and dialogs.
+- `worker.js` — Cloudflare Worker entry point that serves `/api/chat`, keeps `QWEN_API_KEY` on the server, and calls Qwen.
+- `wrangler.jsonc` — Cloudflare Worker and static asset settings.
+- `.assetsignore` — files kept out of the public static website upload.
 - `assets/aegis-mark.svg` — red AEGIS-9 mark used for the avatar and emblem. Each mark also has an inline SVG fallback.
 
 ## Setup
@@ -144,8 +183,11 @@ memory.py           Chat memory stored in a local SQLite file
 index.html          Web interface page shell and dialogs
 styles.css          Web interface theme and layout
 markdown.js         Web Markdown renderer and syntax highlighter
-responses.js        Web starter cards and simulated answers
-app.js              Web state, storage, streaming and interactions
+responses.js        Web starter cards and local fallback answers
+app.js              Web state, storage, Qwen request, streaming and interactions
+worker.js           Cloudflare Worker entry point and /api/chat route (keeps QWEN_API_KEY server-side)
+wrangler.jsonc      Workers Builds and static assets configuration
+.assetsignore       Files kept out of the public static asset upload
 assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
 ```
 

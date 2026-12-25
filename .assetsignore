@@ -1,0 +1,20 @@
+# Server code, configuration, and tooling must not be uploaded as public website files.
+worker.js
+wrangler.jsonc
+.assetsignore
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+.venv/
+venv/
+__pycache__/
+.git/
+.gitignore
+README.md
+requirements.txt
+*.py
+*.db
+*.db-wal
+*.db-shm

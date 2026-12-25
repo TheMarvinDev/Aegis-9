@@ -133,7 +133,7 @@
           <p class="composer-hint">
             <span>Enter to send <span class="hint-dot">·</span> Shift + Enter for a new line</span>
             <span class="hint-sep" aria-hidden="true">//</span>
-            <span class="hint-extra">Simulated responses <span class="hint-dot">·</span> stored in this browser</span>
+            <span class="hint-extra">Qwen via Cloudflare <span class="hint-dot">·</span> chats stored in this browser</span>
           </p>
         </div>
       </div>
@@ -182,9 +182,10 @@
       <dl class="settings-list">
         <div class="settings-row"><dt>Theme</dt><dd>AEGIS-9 · Crimson</dd></div>
         <div class="settings-row"><dt>Model profile</dt><dd id="settings-model">AEGIS-9 Core</dd></div>
+        <div class="settings-row"><dt>Answers</dt><dd>Qwen via Cloudflare</dd></div>
         <div class="settings-row"><dt>Storage</dt><dd>This browser only</dd></div>
       </dl>
-      <p class="modal-note">Chats and settings are saved in this browser with localStorage. Responses are simulated locally. No data leaves this device.</p>
+      <p class="modal-note">Chats and settings are saved in this browser with localStorage. Answers come from Qwen through a Cloudflare Worker. Your messages go to the model service to generate answers; your API key stays on the server.</p>
       <div class="modal-actions">
         <button class="btn btn-danger-ghost" id="settings-clear" type="button">Clear all chats</button>
         <button class="btn btn-primary" id="settings-done" type="button">Done</button>
