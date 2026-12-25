@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0B0B0C" />
+  <meta name="description" content="AEGIS-9 — a crimson-themed tactical AI chat interface." />
+  <title>AEGIS-9</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cg fill='%23EF233C'%3E%3Cpath d='M19 98L57 31L79 68L70 74L57 54L43 82Z'/%3E%3Cpath d='M64 32L106 32C106 55 88 72 48 83L42 80C77 70 94 54 94 45L64 45Z'/%3E%3Cpath d='M73 80L85 74C88 84 92 90 99 94L87 97C80 92 76 87 73 80Z'/%3E%3C/g%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Inline icon sprite. The logo symbol is the inline fallback for every mark image. -->
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-mark" viewBox="0 0 128 128">
+      <path fill="currentColor" d="M19 98 L57 31 L79 68 L70 74 L57 54 L43 82 Z"/>
+      <path fill="currentColor" d="M64 32 L106 32 C106 55 88 72 48 83 L42 80 C77 70 94 54 94 45 L64 45 Z"/>
+      <path fill="currentColor" d="M73 80 L85 74 C88 84 92 90 99 94 L87 97 C80 92 76 87 73 80 Z"/>
+    </symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="M5.5 8.5h1"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.8h6V7M6.5 7l.8 12.2h9.4L17.5 7M10 11v4.5M14 11v4.5"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l1-4.2L16.6 4.2a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6L8.2 19 4 20Z"/><path d="m14.8 6 3.2 3.2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.7 7.7 0 0 0 0-3l2-1.5-2-3.4-2.4 1a7.7 7.7 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.6a7.7 7.7 0 0 0-2.6 1.5l-2.4-1-2 3.4 2 1.5a7.7 7.7 0 0 0 0 3l-2 1.5 2 3.4 2.4-1a7.7 7.7 0 0 0 2.6 1.5l.4 2.6h4l.4-2.6a7.7 7.7 0 0 0 2.6-1.5l2.4 1 2-3.4-2-1.5Z"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9l5.6 2-5.6 2-1.9 5.5L10.1 13 4.5 11l5.6-2L12 3.5ZM18.5 4v3M17 5.5h3M5 17v3M3.5 18.5h3"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/></symbol>
+    <symbol id="i-bug" viewBox="0 0 24 24"><path d="M8 9.5a4 4 0 0 1 8 0V15a4 4 0 0 1-8 0V9.5Z"/><path d="M9.5 7.5 8 5M14.5 7.5 16 5M4 11h4M16 11h4M4 16h4M16 16h4M6.5 20l2-2M17.5 20l-2-2"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+  </svg>
+
+  <div class="app" id="app">
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Chat history">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="mark-svg" viewBox="0 0 128 128"><use href="#i-mark"></use></svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">AEGIS-9</span>
+            <span class="brand-sub">TACTICAL INTELLIGENCE</span>
+          </span>
+        </div>
+        <button class="icon-btn sidebar-close-mobile" id="sidebar-close" type="button" aria-label="Close sidebar">
+          <svg class="icon"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-primary">
+        <button class="new-chat-btn" id="new-chat-btn" type="button">
+          <span class="new-chat-icon" aria-hidden="true"><svg class="icon"><use href="#i-plus"></use></svg></span>
+          <span>New chat</span>
+        </button>
+      </div>
+
+      <div class="sidebar-tools">
+        <div class="search-box" role="search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="chat-search" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off" spellcheck="false" />
+          <button class="search-clear" id="search-clear" type="button" aria-label="Clear search" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <button class="icon-btn clear-history-btn" id="clear-history-btn" type="button" aria-label="Clear all chats" title="Clear all chats">
+          <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-scroll" id="chat-list" aria-label="Chats"></nav>
+
+      <div class="sidebar-footer">
+        <div class="account">
+          <div class="account-avatar" aria-hidden="true">M</div>
+          <div class="account-meta">
+            <span class="account-name">Marvin</span>
+            <span class="account-role">Owner · AEGIS-9</span>
+          </div>
+        </div>
+        <button class="icon-btn" id="settings-btn" type="button" aria-label="Open settings" title="Settings">
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"></use></svg>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main" id="main">
+      <header class="topbar">
+        <button class="icon-btn" id="sidebar-toggle" type="button" aria-label="Collapse sidebar" aria-controls="sidebar" aria-expanded="true">
+          <svg class="icon" aria-hidden="true"><use href="#i-panel"></use></svg>
+        </button>
+
+        <div class="model-select" id="model-select">
+          <button class="model-button" id="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="model-menu">
+            <span class="model-button-mark" aria-hidden="true">
+              <svg class="mark-svg" viewBox="0 0 128 128"><use href="#i-mark"></use></svg>
+            </span>
+            <span id="model-label">AEGIS-9 Core</span>
+            <svg class="icon icon-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+          </button>
+          <div class="model-menu" id="model-menu" role="menu" aria-labelledby="model-button" hidden></div>
+        </div>
+
+        <div class="topbar-spacer"></div>
+
+        <div class="system-status" role="status" aria-label="System online">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>SYSTEM <span class="status-slash">//</span> ONLINE</span>
+        </div>
+      </header>
+
+      <main class="conversation" id="conversation" tabindex="-1"></main>
+
+      <div class="composer-shell">
+        <div class="composer-wrap">
+          <form class="composer" id="composer-form">
+            <label class="sr-only" for="prompt-input">Message AEGIS-9</label>
+            <textarea id="prompt-input" class="composer-input" rows="1" placeholder="Message AEGIS-9…" maxlength="8000" autocomplete="off"></textarea>
+            <div class="composer-actions">
+              <button class="send-btn" id="send-btn" type="submit" aria-label="Send message" disabled>
+                <svg class="icon icon-send" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+                <svg class="icon icon-stop" aria-hidden="true"><use href="#i-stop"></use></svg>
+              </button>
+            </div>
+          </form>
+          <p class="composer-hint">
+            <span>Enter to send <span class="hint-dot">·</span> Shift + Enter for a new line</span>
+            <span class="hint-sep" aria-hidden="true">//</span>
+            <span class="hint-extra">Simulated responses <span class="hint-dot">·</span> stored in this browser</span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <dialog class="modal" id="rename-dialog" aria-labelledby="rename-title">
+    <form class="modal-card" id="rename-form" method="dialog" novalidate>
+      <h2 class="modal-title" id="rename-title">Rename chat</h2>
+      <p class="modal-text">Give this conversation a new name.</p>
+      <label class="sr-only" for="rename-input">Chat name</label>
+      <input class="modal-input" id="rename-input" type="text" maxlength="80" autocomplete="off" />
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="rename-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" type="submit">Save name</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="confirm-dialog" aria-labelledby="confirm-title">
+    <form class="modal-card" id="confirm-form" method="dialog">
+      <h2 class="modal-title" id="confirm-title">Are you sure?</h2>
+      <p class="modal-text" id="confirm-text"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="confirm-cancel" type="button">Cancel</button>
+        <button class="btn btn-danger" id="confirm-ok" type="submit">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="settings-dialog" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 class="modal-title" id="settings-title">Settings</h2>
+        <button class="icon-btn" id="settings-close" type="button" aria-label="Close settings">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <div class="settings-account">
+        <div class="account-avatar" aria-hidden="true">M</div>
+        <div class="account-meta">
+          <span class="account-name">Marvin</span>
+          <span class="account-role">Owner · AEGIS-9</span>
+        </div>
+      </div>
+      <dl class="settings-list">
+        <div class="settings-row"><dt>Theme</dt><dd>AEGIS-9 · Crimson</dd></div>
+        <div class="settings-row"><dt>Model profile</dt><dd id="settings-model">AEGIS-9 Core</dd></div>
+        <div class="settings-row"><dt>Storage</dt><dd>This browser only</dd></div>
+      </dl>
+      <p class="modal-note">Chats and settings are saved in this browser with localStorage. Responses are simulated locally. No data leaves this device.</p>
+      <div class="modal-actions">
+        <button class="btn btn-danger-ghost" id="settings-clear" type="button">Clear all chats</button>
+        <button class="btn btn-primary" id="settings-done" type="button">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="markdown.js" defer></script>
+  <script src="responses.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

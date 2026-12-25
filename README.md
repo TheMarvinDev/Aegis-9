@@ -1,6 +1,6 @@
 # Aegis-9
 
-Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python.
+Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python. The repository also includes a static crimson-themed web chat interface. See [Web interface](#web-interface).
 
 ## Commands and chat
 
@@ -36,6 +36,29 @@ The bot keeps a chat memory for each channel. It saves every channel message it 
 The model has a finite context window, so each answer uses only the newest stored messages that fit in `MEMORY_MAX_CHARS` characters (12,000 by default). If you run the bot on a host, put `MEMORY_DB_PATH` on a disk that lasts, not on a temporary disk.
 
 Each message the bot reads is sent to the model and uses tokens. Use the bot in channels you can moderate.
+
+## Web interface
+
+The repository includes a responsive, static web chat interface for AEGIS-9. It recreates the classic dark chat layout with a crimson theme: sidebar chat history, model selector, alternating message bands, Markdown with highlighted code blocks, starter cards, and simulated streaming with a stop button.
+
+The web interface has no dependencies and makes no network calls. All chats and settings stay in the browser's localStorage (`aegis9.chat.state.v1`). Responses are simulated locally; the page does not call the Qwen API or Discord.
+
+Run it locally from the repository root:
+
+```bash
+python3 -m http.server 8000
+```
+
+Then open http://localhost:8000. You can also host the folder on any static web host.
+
+Web files:
+
+- `index.html` — page shell, dialogs, inline icon and logo fallback.
+- `styles.css` — crimson theme, layout and responsive rules.
+- `markdown.js` — safe Markdown renderer and syntax highlighter.
+- `responses.js` — starter cards and simulated answers for Core and Redline.
+- `app.js` — state, localStorage, chat list, streaming, copy and dialogs.
+- `assets/aegis-mark.svg` — red AEGIS-9 mark used for the avatar and emblem. Each mark also has an inline SVG fallback.
 
 ## Setup
 
@@ -113,11 +136,17 @@ On a host such as Railway, set the start command to `python main.py` and add the
 ## Project files
 
 ```text
-main.py         Discord client, /ask, /forget and /bottalk commands, chat replies
-qwen.py         Qwen API client
-config.py       Environment variable loading and checks
-formatting.py   Long answer splitting for Discord messages
-memory.py       Chat memory stored in a local SQLite file
+main.py             Discord client, /ask, /forget and /bottalk commands, chat replies
+qwen.py             Qwen API client
+config.py           Environment variable loading and checks
+formatting.py       Long answer splitting for Discord messages
+memory.py           Chat memory stored in a local SQLite file
+index.html          Web interface page shell and dialogs
+styles.css          Web interface theme and layout
+markdown.js         Web Markdown renderer and syntax highlighter
+responses.js        Web starter cards and simulated answers
+app.js              Web state, storage, streaming and interactions
+assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
 ```
 
 Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py` to syntax-check the source files.
