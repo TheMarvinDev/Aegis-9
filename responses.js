@@ -298,25 +298,117 @@ Other suspects:
 
   /* ------------------------------------------------------------ general sets */
 
-  const GREETINGS = [
-    `Systems nominal. I am **AEGIS-9**, your local interface for working through ideas, code, and plans.
+  const pick = (function () {
+    const next = Object.create(null);
+    return function (key, list) {
+      const index = next[key] || 0;
+      next[key] = index + 1;
+      return list[index % list.length];
+    };
+  })();
 
-Ask a question, paste a problem, or pick one of the starter cards. I can help with:
-
-- **Explanations** — break a concept into plain steps.
-- **Code** — write, review, or debug a small piece.
-- **Plans** — turn a fuzzy goal into a short checklist.
-
-What do you want to tackle first?`,
-    `Online and ready. Give me a problem, a draft, or a question. I will keep the answer clear and structured.
-
-> Tip: the model pill at the top switches between **Core** for balanced answers and **Redline** for short, direct ones.`,
+  const GREETING_REPLIES = [
+    `Hey. I am **AEGIS-9**, your local interface for ideas, code, and plans. What do you want to work on?`,
+    `Online and ready. Give me a question, a draft, or a task to break down.`,
+    `Hello. Pick a starter card for a full answer, or type a question.`,
   ];
 
-  const THANKS = [
+  const WHATSUP_REPLIES = [
+    `Not much — just standing by and ready to help. What are you working on?`,
+    `Systems are green on my side. What is on your mind?`,
+    `Same as always: ready to break a problem into clear steps. What can I help with?`,
+  ];
+
+  const HOW_ARE_YOU_REPLIES = [
+    `Running clean, thanks for asking. How about you?`,
+    `All systems nominal. Ready to help — what are you working on?`,
+    `Good. Clear desk and fresh context. What do you need?`,
+  ];
+
+  const FAREWELL_REPLIES = [
+    `See you. Your chats stay saved in this browser for when you come back.`,
+    `Take care. I will be here when you need another hand.`,
+  ];
+
+  const THANK_REPLIES = [
     `You're welcome. If you want to keep going, send the next piece and I will pick it up from there.`,
     `Any time. The thread is saved in this browser, so you can close it and return later.`,
   ];
+
+  const ACK_REPLIES = [
+    `Good. Tell me the next step when you are ready.`,
+    `Noted. What do you want to do next?`,
+  ];
+
+  const JOKE_REPLIES = [
+    `Why did the developer go broke? They used up all their cache.`,
+    `There are two hard problems in software: cache invalidation, naming things, and off-by-one errors.`,
+    `A SQL query walks into a bar, sees two tables, and asks: “Mind if I join you?”`,
+  ];
+
+  const IDENTITY_REPLIES = [
+    `I am **AEGIS-9**, a local chat interface. These answers come from built-in scripts in this page, not from a live AI model.\n\nThe Discord bot is the part that calls Qwen for open-ended answers.`,
+    `**AEGIS-9** here. In this web page I run fully in your browser: no server, no account, and no model API. The Discord bot is the version with the live Qwen model.`,
+  ];
+
+  const CREATOR_REPLIES = [
+    `AEGIS-9 was built for **Marvin** as a Discord bot and this companion web interface. This page runs entirely in your browser.`,
+  ];
+
+  const CONNECTION_REPLIES = [
+    `No. This web page is offline by design: it makes no network calls and stores chats only in this browser.\n\nFor live, open-ended answers, use the AEGIS-9 Discord bot, which calls Qwen.`,
+    `Not here. The web demo uses local scripted answers only. The Discord bot uses Qwen when you ping it or reply to it.`,
+  ];
+
+  const CAPABILITY_REPLIES = [
+    `Here is what this web demo can do well:\n\n- **Guided answers** — the four starter cards: RAG, a Python rate limiter, a 7-day launch plan, and a React re-render bug.\n- **Code samples** — retry helpers in JavaScript or Python.\n- **Planning and comparison** — a short framework for choices and next steps.\n- **Common topics** — short explanations such as APIs, HTTP, DNS, Git, Cloudflare, React, Python, SQL, and caches.\n- **Chat tools** — history, search, rename, copy, Markdown, and stop/start streaming.\n\nIt has no live AI model, so free-form questions get short local guidance. Use the Discord bot for full answers.`,
+    `I am a local interface demo. Try a starter card for a full answer, or ask for code, a plan, a comparison, or one of the common topics. I can also answer basic questions about AEGIS-9 and host this chat in your browser.`,
+  ];
+
+  function smallTalkReply(clean) {
+    const bare = clean.replace(/^(hi|hello|hey|hiya|heya|yo)\b[\s,!.]*/, '').trim();
+
+    if (/^(what'?s up|whats up|wassup|sup|what'?s new|whats new|what'?s good|whats good|what are you (doing|up to)|what'?re you (doing|up to))\b/.test(bare)) {
+      return pick('whatsup', WHATSUP_REPLIES);
+    }
+    if (/^(how are you|how are u|how r you|how r u|how'?s it going|how is it going|how have you been|how are things|how do you feel|how'?s your day|you (ok|okay|good)|hope you'?re (well|good))\b/.test(bare)) {
+      return pick('howru', HOW_ARE_YOU_REPLIES);
+    }
+    if (/^(hi|hello|hey|hiya|heya|yo|greetings|good (morning|afternoon|evening|day))(?:\s+(there|again|bot|aegis(?:-9)?|friend|all|everyone))?[\s!,.?]*$/.test(clean)) {
+      return pick('greet', GREETING_REPLIES);
+    }
+    if (/^(nice to meet you|pleased to meet you)\b/.test(clean)) {
+      return pick('greet', GREETING_REPLIES);
+    }
+    if (/^(bye|goodbye|good bye|see (you|ya)( later| soon| around)?|later|good night|night|take care|cya)(?:\s+(aegis(?:-9)?|bot|for now))?[\s!,.?]*$/.test(clean)) {
+      return pick('bye', FAREWELL_REPLIES);
+    }
+    if (/^(thanks|thank you|thank u|thx|ty|cheers|appreciate (it|that|you)|many thanks)(\s+(so much|a lot|again|for that|for this))*[\s!,.?]*$/.test(clean)) {
+      return pick('thanks', THANK_REPLIES);
+    }
+    if (/^(nice|great|cool|awesome|perfect|got it|gotcha|ok|okay|alright|all right|sounds good|good|wonderful|amazing|love it|neat|lol|haha+)[\s!,.?]*$/.test(clean)) {
+      return pick('ack', ACK_REPLIES);
+    }
+    if (/^(tell me|say|give me|know any) (a |some )?jokes?\b|^joke\b/.test(clean)) {
+      return pick('joke', JOKE_REPLIES);
+    }
+    if (/^(who (are|r) (you|u)|what are you|what'?s? aegis[- ]?9|what is (this|aegis[- ]?9)|tell me about (yourself|aegis[- ]?9)|introduce yourself|describe yourself|what'?s your name|what is your name)\b/.test(clean)) {
+      return pick('identity', IDENTITY_REPLIES);
+    }
+    if (/^(who (made|built|created|owns|designed) you|who is your (creator|owner|maker))\b/.test(clean)) {
+      return pick('creator', CREATOR_REPLIES);
+    }
+    if (/^(what|which) (ai |language )?model\b|^are you (chatgpt|gpt|qwen|claude|gemini|an? (ai|bot|robot)|real|human|sentient)\b/.test(clean)) {
+      return pick('identity', IDENTITY_REPLIES);
+    }
+    if (/^(are|is) (you|this|the (site|page|app)) (connected|online|live|using (an? )?(ai|model|api))\b|^do you have (internet|web|access|a model)\b|^can you (browse|search|access) (the )?(web|internet)\b|^are you connected to\b/.test(clean)) {
+      return pick('connection', CONNECTION_REPLIES);
+    }
+    if (/^(what can you do|what do you do|what are your (features|skills|abilities)|how can you help|what should i ask)\b/.test(clean) || /^help\b[\s!,.?]*$/.test(clean)) {
+      return pick('capability', CAPABILITY_REPLIES);
+    }
+    return null;
+  }
 
   const COMPARE_CORE = `Here is a simple way to compare the options without getting lost in details.
 
@@ -354,19 +446,20 @@ Write one sentence that describes the finished outcome. If you cannot test it, m
 
 > A plan with five clear actions beats a plan with twenty vague ones.`;
 
-  const EXPLAIN_CORE = `Let's break the topic into a clear, practical explanation.
+  const COMPARE_REDLINE = `**Choose the option you can undo fastest.**\n\n| Check | Question |\n| --- | --- |\n| Goal fit | Does it solve the real constraint with the least extra work? |\n| Switch cost | How hard is it to change later? |\n| Day-one risk | What breaks first in real use? |\n| Ownership | Who maintains it? |\n\nScore each option from 1 to 5, weighted by your one-sentence goal. If two tie, pick the one that is easier to reverse.`;
 
-### The core idea
-Answer the question in one sentence first. Separate **what it is** from **how it works** and **when it fails**.
+  const LIST_OR_PLAN_REDLINE = `**Make it small enough to finish.**\n\n1. **Write the outcome in one sentence.** If you cannot test it, cut the scope.\n2. **Test the biggest unknown first.** One small experiment beats a long debate.\n3. **Finish one complete path.** Add options only after the core works.\n4. **Check the result with someone else.** Where they pause is the next fix.\n\n- [ ] Outcome in one sentence\n- [ ] Biggest unknown tested\n- [ ] Core path works end to end`;
 
-### How to reason about it
+  const EXPLAIN_REPLIES = [
+    (q) => `I do not have a saved explanation of “${q}” in this local demo — no live model is connected here. Here is a clear way to think it through.\n\n### The core idea\nAnswer one sentence first: what is it, and what problem does it solve?\n\n### How to reason about it\n1. **Name the moving parts.** List each piece and what it does in plain words.\n2. **Trace one example.** Walk a single case from input to output.\n3. **Find the edge cases.** Ask what breaks when the input is empty, huge, or unexpected.\n\nFor a full researched answer, use the AEGIS-9 Discord bot.`,
+    (q) => `“${q}” is not in this page's built-in topic list, and this demo does not call an AI model. I can still give you a lens for it.\n\n### Three questions to answer\n1. **What is it?** Describe it in one sentence without jargon.\n2. **How does it work?** Name the input, the process, and the output.\n3. **Where does it fail?** List one limit or common mistake.\n\n### A quick check\nExplain it back in three sentences: what it is, why it matters, and one concrete example.`,
+    (q) => `I cannot look up “${q}” because this page has no live model. Here is a practical way to break it down.\n\n| Lens | Question |\n| --- | --- |\n| Definition | What is it in one plain sentence? |\n| Example | What is one real case where it appears? |\n| Limit | When does it stop working? |\n\nIf you share what you already know, I can help you turn that into a clearer explanation.`,
+  ];
 
-1. **Name the moving parts.** List each piece and what it does in plain words.
-2. **Trace one example.** Walk a single case from input to output. If you can explain that, you understand the shape of the system.
-3. **Find the edge cases.** Ask what breaks when the input is empty, huge, or unexpected.
-
-### A quick check
-Explain it back in three sentences: what it is, why it matters, and one concrete example.`;
+  const EXPLAIN_REDLINE = [
+    (q) => `No saved answer for “${q}” — this page has no live model. Define it in one sentence, trace one example, then name one failure mode.`,
+    (q) => `“${q}” is outside the built-in set. Quick move: what is it, how does it work, where does it break? For a researched answer, use the Discord bot.`,
+  ];
 
   const CODE_JS = `Here is a compact starting point you can adapt. It uses a retry helper with exponential backoff and no dependencies.
 
@@ -448,20 +541,120 @@ ${FENCE}
 
 Tell me the exact input, output, and language version if you want a tailored version.`;
 
-  const DEFAULT_CORE = `Here is a structured first pass you can build on.
+  const TOPICS = [
+    {
+      test: /\bapis?\b|\bapplication programming interface\b/,
+      core: `An **API** (application programming interface) is a contract that lets one program ask another for data or actions without knowing how it works inside.\n\nThink of a restaurant: the menu is the API. You order from the menu; you do not walk into the kitchen. In code, an API is usually a set of endpoints such as ${BT}GET /users/42${BT} with a request format and a response format.\n\n**Why it matters:** you can change the kitchen without changing the menu. Keep requests small, validate input, and version the API when you must break the contract.`,
+      redline: `An **API** is the menu between two programs: one side asks, the other answers. It defines the request, the response, and the errors. Hide the internals and keep the contract stable.`,
+    },
+    {
+      test: /\bhttps?\b|\bstatus code\b/,
+      core: `**HTTP** is the request-response protocol of the web. A client sends a method and a path (for example ${BT}GET /index.html${BT}), and a server replies with a status code, headers, and a body.\n\n**HTTPS** is HTTP inside TLS encryption, so others on the network cannot read or change the traffic. Common status codes: ${BT}200${BT} OK, ${BT}301${BT} moved, ${BT}404${BT} not found, ${BT}500${BT} server error.`,
+      redline: `**HTTP** moves requests and responses across the web. **HTTPS** is the same protocol with encryption. Method, path, status code, headers, body — that is the whole shape.`,
+    },
+    {
+      test: /\bdns\b|\bdomain name system\b/,
+      core: `**DNS** (Domain Name System) turns names like ${BT}aegis-9.pages.dev${BT} into IP addresses that computers can reach. It is a distributed phone book.\n\nA lookup usually goes: browser cache, resolver, root servers, top-level domain, then the authoritative name server for the domain. The answer is cached for a time set by the record's TTL.`,
+      redline: `**DNS** is the phone book of the internet: a name goes in, an IP address comes out. If a domain does not resolve, check the record and the cache first.`,
+    },
+    {
+      test: /\bcloudflare\b|\bpages\.dev\b/,
+      core: `**Cloudflare Pages** is a free static hosting service from Cloudflare. You connect a Git repository or upload files, and it serves them from Cloudflare's network with HTTPS and a ${BT}<project>.pages.dev${BT} address.\n\nFor a plain HTML site, leave the build command empty and set the output directory to the folder that holds ${BT}index.html${BT}. Every new commit to the production branch deploys by itself. Static request volume is unlimited on the Free plan; builds are capped at 500 a month.`,
+      redline: `**Cloudflare Pages** hosts static sites on Cloudflare's network for free. Connect Git, set the output folder, and each push deploys. Static requests and bandwidth are unlimited; custom domains are free to attach.`,
+    },
+    {
+      test: /\bgit(?:hub)?\b|\bversion control\b|\bpull request\b/,
+      core: `**Git** is a version control system. It records snapshots of files as commits, so you can see what changed, go back, and work on branches in parallel.\n\n**GitHub** is a host for Git repositories. It adds pull requests, issues, and collaboration tools. Basic loop: edit files, ${BT}git add${BT}, ${BT}git commit${BT}, then push to a remote such as GitHub.`,
+      redline: `**Git** saves snapshots of your files. **GitHub** hosts those snapshots. Commit often, push your branch, and use a pull request to merge.`,
+    },
+    {
+      test: /\bdocker\b|\bcontainers?\b/,
+      core: `**Docker** packages an app with its libraries and settings into a container. A container runs the same way on a laptop and on a server because it carries its own filesystem.\n\nA ${BT}Dockerfile${BT} describes the image; a container is a running copy of that image. Containers share the host operating system kernel, so they are lighter than virtual machines but less isolated.`,
+      redline: `**Docker** puts your app and its dependencies in a container, so it runs the same everywhere. Image = recipe; container = running copy. It is lighter than a virtual machine, not a security boundary by itself.`,
+    },
+    {
+      test: /\breact(?:\.js|js)?\b|\bjsx\b/,
+      core: `**React** is a JavaScript library for building interfaces out of components. Each component returns markup, and React updates the page when state or props change.\n\nThe main ideas are **components** (small reusable pieces), **props** (data passed in), **state** (data a component remembers), and **hooks** like ${BT}useState${BT} and ${BT}useEffect${BT}. For a re-render loop, check effect dependencies first.`,
+      redline: `**React** builds a UI from components. Props go in, state lives inside, and a change triggers a re-render. If it loops, inspect ${BT}useEffect${BT} dependencies.`,
+    },
+    {
+      test: /\bpython\b/,
+      core: `**Python** is a general-purpose programming language known for readable code and a large standard library. It is interpreted, dynamically typed, and widely used for scripts, web services, automation, and data work.\n\nStart with variables, lists, dictionaries, functions, and virtual environments. Use ${BT}python script.py${BT} to run a file and ${BT}venv${BT} to keep project packages separate.`,
+      redline: `**Python** is a readable, interpreted language with a large standard library. Good for scripts, automation, web services, and data work. Watch indentation and keep each project in its own virtual environment.`,
+    },
+    {
+      test: /\bjavascript\b|\becmascript\b|\bjs\b/,
+      core: `**JavaScript** is the programming language that runs in web browsers, and also on servers through Node.js. It handles page logic, events, network requests, and user interface updates.\n\nIt is single-threaded with an event loop, so slow work should be async. Modern syntax includes ${BT}let${BT}/${BT}const${BT}, arrow functions, promises, and ${BT}async${BT}/${BT}await${BT}.`,
+      redline: `**JavaScript** runs pages in the browser and servers in Node.js. It is single-threaded with an event loop, so use async work for anything slow. Master arrays, objects, closures, and promises first.`,
+    },
+    {
+      test: /\bllms?\b|\blarge language models?\b|\bai\b|\bartificial intelligence\b|\bmachine learning\b|\bneural networks?\b/,
+      core: `A **large language model (LLM)** is a neural network trained to predict the next token in text. After training, it can answer questions, summarize, write code, and follow instructions, one token at a time.\n\n**Machine learning** is the wider field: software that improves from data instead of hand-written rules. LLMs can be wrong, so check facts and never treat fluent text as proof.`,
+      redline: `An **LLM** predicts the next token, again and again. Fluent text is not proof; verify facts. **Machine learning** is the wider idea of learning patterns from data.`,
+    },
+    {
+      test: /\bsql\b|\bdatabases?\b|\brelational databases?\b/,
+      core: `A **database** stores structured data so you can query and update it safely. **SQL** is the language most relational databases use for that.\n\nThe main operations are ${BT}SELECT${BT} (read), ${BT}INSERT${BT} (add), ${BT}UPDATE${BT} (change), and ${BT}DELETE${BT} (remove). A **JOIN** combines rows from two tables that share a key, such as a user ID.`,
+      redline: `A **database** stores your data; **SQL** reads and changes it. Learn ${BT}SELECT${BT}, ${BT}JOIN${BT}, indexes, and transactions first.`,
+    },
+    {
+      test: /\brecursion\b|\brecursive functions?\b/,
+      core: `**Recursion** is a function that calls itself to solve a smaller copy of the same problem. Every recursive function needs two parts:\n\n1. A **base case** that stops the calls.\n2. A **recursive step** that moves closer to the base case.\n\nIf the step never reaches the base case, you get a stack overflow. Iteration is often simpler for linear work; recursion shines on trees, graphs, and divide-and-conquer.`,
+      redline: `**Recursion** is a function calling itself on a smaller input. Always write the base case first. If each step does not shrink the problem, the stack overflows.`,
+    },
+    {
+      test: /\basync\b|\bawait\b|\bpromises?\b/,
+      core: `**${BT}async${BT}/${BT}await${BT}** is JavaScript syntax for working with promises as if they were synchronous. An ${BT}async${BT} function always returns a promise, and ${BT}await${BT} pauses only that function until the promise settles.\n\nUse ${BT}try/catch${BT} around ${BT}await${BT} to handle errors, and run independent requests with ${BT}Promise.all()${BT} when they do not depend on each other.`,
+      redline: `**${BT}await${BT}** pauses one ${BT}async${BT} function until a promise settles; other code keeps running. Wrap it in ${BT}try/catch${BT}. Run independent waits together with ${BT}Promise.all()${BT}.`,
+    },
+    {
+      test: /\bcach(?:e|ing)\b/,
+      core: `A **cache** keeps a copy of data in a faster place so you do not compute or fetch it again. Browsers cache files, CDNs cache pages, and apps cache query results in memory.\n\nEvery cache needs an expiry or invalidation rule. If the source changes and the cache does not, users see stale data.`,
+      redline: `A **cache** stores a fast copy of data. Every cache needs an expiry or invalidation rule; otherwise, users get stale data.`,
+    },
+    {
+      test: /\bjson\b/,
+      core: `**JSON** (JavaScript Object Notation) is a text format for exchanging data. It supports objects, arrays, strings, numbers, booleans, and ${BT}null${BT}.\n\nExample: ${BT}{"name":"Marvin","online":true,"tools":["chat","search"]}${BT}. JSON is easy for both people and programs to read.`,
+      redline: `**JSON** is a text format for structured data: objects, arrays, strings, numbers, booleans, and ${BT}null${BT}. No comments, no functions, double-quoted keys.`,
+    },
+    {
+      test: /\bhtml\b|\bcss\b/,
+      core: `**HTML** gives a page its structure with elements like headings, paragraphs, links, and buttons. **CSS** controls how those elements look and lay out: color, spacing, type, and responsive rules.\n\nHTML is content and meaning; CSS is presentation. JavaScript adds behavior.`,
+      redline: `**HTML** is structure; **CSS** is style and layout. Keep them separate: HTML for meaning, CSS for looks.`,
+    },
+    {
+      test: /\blocalstorage\b|\bsessionstorage\b/,
+      core: `**${BT}localStorage${BT}** is a browser key-value store that keeps strings for one website across sessions. The page can read it with ${BT}localStorage.getItem(key)${BT} and write it with ${BT}localStorage.setItem(key, value)${BT}.\n\nIt is tied to one browser and origin, not to an account. It holds text only, so objects must be converted with ${BT}JSON.stringify${BT}, and it should never store secrets.`,
+      redline: `**${BT}localStorage${BT}** keeps text in one browser across visits. Convert objects with ${BT}JSON.stringify${BT}, and never put tokens or passwords in it.`,
+    },
+  ];
 
-### 1. Define the target
-Write the outcome as one testable sentence. Make the scope small enough to finish in one sitting.
+  const FALLBACK_CORE = [
+    (q) => `I do not have a saved answer for “${q}” in this local demo, so I cannot give a researched reply.\n\nHere is how to move it forward:\n\n1. **Write the outcome in one sentence.** If you cannot test it, make the scope smaller.\n2. **Name the biggest unknown.** Do the smallest experiment that answers it.\n3. **Build one complete path.** Finish the core flow before adding options.\n\nFor a full answer, ask the AEGIS-9 Discord bot, which uses Qwen.`,
+    (q) => `“${q}” is outside this page's built-in answers. I can still help you frame it.\n\n- **What is true now?** State the current facts in one or two lines.\n- **What does “done” look like?** Describe a result you can check.\n- **What is the smallest next test?** Pick one action you can do today.\n\nAdd the goal, the main constraint, and what you have tried. The Discord bot handles open-ended questions with Qwen.`,
+    (q) => `No saved answer for “${q}” — no AI model is connected to this local page.\n\n| Step | Question to answer |\n| --- | --- |\n| Goal | What does done look like? |\n| Constraint | What must not change? |\n| Next move | What can you test today? |\n\nShare those three points and I can help with the next step.`,
+  ];
 
-### 2. Split the work
-- **First, remove uncertainty.** Test the assumption that could change the whole plan.
-- **Second, build the core path.** Get one complete flow working before adding options.
-- **Third, harden and review.** Check the edge cases you found and tighten the weakest part.
+  const FALLBACK_REDLINE = [
+    (q) => `No saved answer for “${q}”. This page has no live model. Give me the goal, one constraint, and what you tried, and I can help frame the next step. For a full answer, use the AEGIS-9 Discord bot.`,
+    (q) => `“${q}” is outside the local answer set. Write down what done looks like, test the biggest unknown first, and ask the Discord bot for a full answer.`,
+  ];
 
-### 3. Check the result
-Ask someone else to use it without your help. Where they pause is where the next improvement lives.
+  const COMPARE_REQUEST = /\b(compare|versus|vs\.?|difference between|better than)\b/;
+  const CODE_VERB = /\b(write|implement|create|build|make|generate|fix|debug|refactor|rewrite|convert|review|optimi[sz]e|show me|give me|add|remove|sort|reverse|center|validate|parse|fetch|format|help)\b/;
+  const CODE_TOPIC = /\b(code|function|script|component|program|snippet|method|class|query|endpoint|regex|algorithm|bug|error|python|py|javascript|typescript|js|ts|react|node|css|html|bash|div)\b/;
+  const PLAN_REQUEST = /\b(plan|roadmap|steps|checklist|strategy|schedule|itinerary|playbook|guide)\b|^how (do|can|should|would) (i|we) (plan|start|prepare|organize|structure|approach)\b|^how to (plan|start|prepare|organize|structure)\b|^what should i do\b/;
+  const QUESTION_REQUEST = /^(what|why|how|when|where|who|which|whom|whose|explain|describe|define|tell me|can you|could you|would you|do you|does|is|are|should|would|could)\b|\?$/;
 
-Want a more specific answer? Add the goal, the main constraint, and what you have already tried.`;
+  function topicReply(clean, redline) {
+    if (/\b(wrong|broken|error|not working|issue|bug|problem)\b/.test(clean)) return null;
+    const asksAboutTopic = /^(what|explain|define|describe|tell me about|how does|how do)\b/.test(clean) || clean.split(/\s+/).length <= 3;
+    if (!asksAboutTopic) return null;
+    for (const topic of TOPICS) {
+      if (topic.test.test(clean)) return redline ? topic.redline : topic.core;
+    }
+    return null;
+  }
 
   function modelPick(core, redline, modelId) {
     return modelId === 'redline' ? redline : core;
@@ -473,50 +666,56 @@ Want a more specific answer? Add the goal, the main constraint, and what you hav
     return clean.slice(0, 117).trimEnd() + '…';
   }
 
-  function redlinePrefix(body) {
-    return `> **Redline mode:** direct answer, no filler.\n\n` + body;
-  }
-
   function buildResponse(prompt, modelId) {
     const raw = String(prompt || '').trim();
-    const lower = raw.toLowerCase();
+    const lower = raw.toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, ' ').trim();
     const redline = modelId === 'redline';
-    let body;
 
-    if (/\b(rag|retrieval[- ]augmented)\b/.test(lower)) {
-      body = modelPick(RAG_CORE, RAG_REDLINE, modelId);
-    } else if (/rate[- ]?limit|sliding[- ]window/.test(lower)) {
-      body = modelPick(LIMITER_CORE, LIMITER_REDLINE, modelId);
-    } else if (/7[- ]day|seven[- ]day|launch plan/.test(lower)) {
-      body = modelPick(LAUNCH_CORE, LAUNCH_REDLINE, modelId);
-    } else if (/react|re-?render|infinite loop/.test(lower)) {
-      body = modelPick(DEBUG_CORE, DEBUG_REDLINE, modelId);
-    } else if (/^(hi|hello|hey|yo|sup|good (morning|afternoon|evening)|what'?s up)\b[\s!,.?]*$/i.test(raw)) {
-      body = GREETINGS[Math.floor(Math.random() * GREETINGS.length)];
-    } else if (/^(thanks|thank you|thx|cheers|nice|great|cool)\b[\s!,.?]*$/i.test(raw)) {
-      body = THANKS[Math.floor(Math.random() * THANKS.length)];
-    } else if (/\b(compare|versus|vs\.?|difference between|better than)\b/.test(lower)) {
-      body = redline ? redlinePrefix(COMPARE_CORE) : COMPARE_CORE;
-    } else if (/\b(plan|roadmap|steps|guide|strategy|how (do|can|should) i|how to|checklist)\b/.test(lower)) {
-      body = redline ? redlinePrefix(LIST_OR_PLAN_CORE) : LIST_OR_PLAN_CORE;
-    } else if (/\b(code|function|script|component|api|endpoint|class|algorithm|regex|sql|python|javascript|typescript|react|css|html|bash|debug|bug)\b/.test(lower)) {
-      body = /\b(py|python)\b/.test(lower) ? CODE_PY : CODE_JS;
-      if (redline) body = redlinePrefix(body);
-    } else if (/^(what|why|how|when|where|who|which|explain|describe|define|tell me)\b/.test(lower)) {
-      body = redline ? redlinePrefix(EXPLAIN_CORE) : EXPLAIN_CORE;
-    } else {
-      body = redline ? redlinePrefix(DEFAULT_CORE) : DEFAULT_CORE;
+    const talk = smallTalkReply(lower);
+    if (talk) return talk;
+
+    let text = lower
+      .replace(/^(hi|hello|hey|hiya|heya|yo|sup)\b[\s,!.]*/, '')
+      .replace(/^(please|pls|plz)\b[\s,!.]*/, '')
+      .trim();
+    if (!text) text = lower;
+
+    const q = snippet(raw);
+
+    if (COMPARE_REQUEST.test(text)) {
+      return modelPick(COMPARE_CORE, COMPARE_REDLINE, modelId);
     }
 
-    // Put the user's words at the top of generic answers only, never inside a starter reply.
-    const starterHit = body === RAG_CORE || body === RAG_REDLINE || body === LIMITER_CORE || body === LIMITER_REDLINE ||
-      body === LAUNCH_CORE || body === LAUNCH_REDLINE || body === DEBUG_CORE || body === DEBUG_REDLINE ||
-      body === GREETINGS[0] || body === GREETINGS[1] || body === THANKS[0] || body === THANKS[1];
-
-    if (!starterHit) {
-      body = `You asked: “${snippet(raw)}”\n\n` + body;
+    // Starter answers keep their full canned text.
+    if (/\b(rag|retrieval[- ]augmented)\b/.test(text)) {
+      return modelPick(RAG_CORE, RAG_REDLINE, modelId);
     }
-    return body;
+    if (/\brate[- ]?limit(?:er|ing)?\b|\bsliding[- ]window\b/.test(text)) {
+      return modelPick(LIMITER_CORE, LIMITER_REDLINE, modelId);
+    }
+    if (/\b7[- ]day\b|\bseven[- ]day\b|\blaunch plan\b/.test(text)) {
+      return modelPick(LAUNCH_CORE, LAUNCH_REDLINE, modelId);
+    }
+    if ((/\breact\b/.test(text) && /\b(re-?render\w*|infinite|loop|too many renders?)\b/.test(text)) || /\bre-?render\w*/.test(text)) {
+      return modelPick(DEBUG_CORE, DEBUG_REDLINE, modelId);
+    }
+
+    if (CODE_VERB.test(text) && CODE_TOPIC.test(text)) {
+      return /\b(python|py)\b/.test(text) ? CODE_PY : CODE_JS;
+    }
+
+    if (PLAN_REQUEST.test(text)) {
+      return modelPick(LIST_OR_PLAN_CORE, LIST_OR_PLAN_REDLINE, modelId);
+    }
+
+    const known = topicReply(text, redline);
+    if (known) return known;
+
+    if (QUESTION_REQUEST.test(text)) {
+      return redline ? pick('explain-r', EXPLAIN_REDLINE)(q) : pick('explain-c', EXPLAIN_REPLIES)(q);
+    }
+
+    return redline ? pick('fallback-r', FALLBACK_REDLINE)(q) : pick('fallback-c', FALLBACK_CORE)(q);
   }
 
   window.AegisResponses = { STARTERS, buildResponse };
