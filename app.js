@@ -1,5 +1,6 @@
 /* AEGIS-9 — client-side UI, state, streaming and routing.
-   Depends on markdown.js and responses.js. No network calls. */
+   Depends on markdown.js and responses.js. Live answers come from /api/chat
+   (the Cloudflare Worker); local responses.js is the fallback. */
 (function () {
   'use strict';
 
@@ -7,7 +8,10 @@
   const { STARTERS, buildResponse } = window.AegisResponses;
 
   const STORAGE_KEY = 'aegis9.chat.state.v1';
+  const CHAT_ENDPOINT = '/api/chat';
   const DEFAULT_MODEL = 'core';
+  const STOPPED_EMPTY_TEXT = '*Generation stopped before any output.*';
+  const LOCAL_REPLY_NOTE = '> **Local demo reply.** The live Qwen chat is not available here.\n\n';
   const MOBILE_QUERY = '(max-width: 900px)';
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -149,6 +153,7 @@
       };
       if (item.role === 'assistant') {
         message.model = MODELS[item.model] ? item.model : fallbackModel;
+        if (item.failed) message.failed = true;
         if (item.stopped || wasStreaming) message.stopped = true;
       }
       messages.push(message);
@@ -370,7 +375,7 @@
         '</span>' +
         icon('check', 'icon-check') +
       '</button>'
-    ).join('') + '<div class="model-menu-foot">MODEL PROFILE // LOCAL SIMULATION</div>';
+    ).join('') + '<div class="model-menu-foot">MODEL PROFILE // QWEN VIA CLOUDFLARE</div>';
   }
 
   function renderTopbar() {
@@ -454,7 +459,9 @@
 
     const tag = isUser
       ? '<span class="sys-tag is-muted">YOU</span>'
-      : '<span class="sys-tag">' + escapeHTML(model.tag) + '</span>' + (message.stopped ? '<span class="sys-tag is-muted">STOPPED</span>' : '');
+      : '<span class="sys-tag">' + escapeHTML(model.tag) + '</span>' +
+        (message.failed ? '<span class="sys-tag is-muted">ERROR</span>' : '') +
+        (message.stopped ? '<span class="sys-tag is-muted">STOPPED</span>' : '');
 
     const avatar = isUser
       ? '<span class="msg-avatar user-avatar" aria-hidden="true">M</span>'
@@ -562,6 +569,109 @@
     els.promptInput.style.overflowY = '';
   }
 
+  /* --------------------------------------------------------------- live answers */
+
+  function chatHistoryForAPI(chat) {
+    return chat.messages
+      .filter((message) => {
+        if (message.streaming || message.failed) return false;
+        if (typeof message.content !== 'string' || !message.content.trim()) return false;
+        if (message.role === 'assistant' && message.content === STOPPED_EMPTY_TEXT) return false;
+        return message.role === 'user' || message.role === 'assistant';
+      })
+      .map((message) => ({ role: message.role, content: message.content }))
+      .slice(-20);
+  }
+
+  async function requestLiveReply(messages, mode, signal) {
+    let response;
+    try {
+      response = await fetch(CHAT_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ mode, messages }),
+        signal,
+      });
+    } catch (error) {
+      if (error && error.name === 'AbortError') throw error;
+      const wrapped = new Error('Could not reach the chat service. Check your connection and try again.');
+      wrapped.code = 'NETWORK';
+      throw wrapped;
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        const missing = new Error('Live chat endpoint is not available.');
+        missing.code = 'ENDPOINT_MISSING';
+        throw missing;
+      }
+      const failed = new Error('The chat service returned an unexpected response (HTTP ' + response.status + ').');
+      failed.code = 'BAD_RESPONSE';
+      throw failed;
+    }
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      const failed = new Error('The chat service returned invalid JSON.');
+      failed.code = 'BAD_RESPONSE';
+      throw failed;
+    }
+
+    if (!response.ok) {
+      const parts = [];
+      if (data && typeof data.error === 'string' && data.error.trim()) parts.push(data.error.trim());
+      if (data && typeof data.detail === 'string' && data.detail.trim()) parts.push(data.detail.trim());
+      const failed = new Error(parts.join(' ') || 'The chat service returned HTTP ' + response.status + '.');
+      failed.code = 'API_ERROR';
+      failed.status = response.status;
+      throw failed;
+    }
+
+    const reply = data && typeof data.reply === 'string' ? data.reply.trim() : '';
+    if (!reply) {
+      const failed = new Error('The model returned an empty answer. Try again.');
+      failed.code = 'EMPTY';
+      throw failed;
+    }
+    return reply;
+  }
+
+  function streamIsCurrent(target, messageId) {
+    return stream === target && target.messageId === messageId;
+  }
+
+  function failStream(target, messageId, errorText) {
+    if (!streamIsCurrent(target, messageId)) return;
+    if (stream.timer) window.clearTimeout(stream.timer);
+    if (stream.controller) {
+      try { stream.controller.abort(); } catch (error) { /* ignore */ }
+    }
+    stream = null;
+
+    const chat = state.chats.find((item) => item.id === target.chatId);
+    const message = chat ? chat.messages.find((item) => item.id === messageId) : null;
+    if (message) {
+      delete message.streaming;
+      message.failed = true;
+      message.content = '**Live answer failed.** ' + (errorText || 'Try again.');
+    }
+
+    persist();
+
+    if (state.activeChatId === target.chatId && message) {
+      const article = els.conversation.querySelector('[data-message-id="' + cssEscape(messageId) + '"]');
+      if (article) finalizeArticle(article, message);
+      if (autoFollow) scrollToBottom();
+    }
+
+    renderChatList();
+    renderComposerState();
+    showToast('Live answer failed');
+  }
+
   /* ------------------------------------------------------------------- streaming */
 
   function scheduleChunk(delay) {
@@ -594,7 +704,9 @@
     if (stream.index >= full.length) { finishStream(false); return; }
 
     const reduced = REDUCED_MOTION.matches;
-    let size = reduced ? Math.max(18, Math.ceil(full.length / 42)) : 2 + Math.floor(Math.random() * 4);
+    let size = reduced
+      ? Math.max(18, Math.ceil(full.length / 42))
+      : Math.max(2, Math.ceil(full.length / 180));
     let end = Math.min(full.length, stream.index + size);
     const lastCode = full.charCodeAt(end - 1);
     if (lastCode >= 0xD800 && lastCode <= 0xDBFF && end < full.length) end += 1;
@@ -617,10 +729,10 @@
     if (reduced) {
       delay = 10;
     } else {
-      delay = 10 + Math.random() * 14;
+      delay = 10 + Math.random() * 8;
       const lastChar = full.charAt(end - 1);
-      if (/[.!?]/.test(lastChar)) delay += 80 + Math.random() * 50;
-      else if (lastChar === '\n') delay += 35;
+      if (/[.!?]/.test(lastChar)) delay += 24 + Math.random() * 24;
+      else if (lastChar === '\n') delay += 12;
     }
     scheduleChunk(delay);
   }
@@ -635,6 +747,7 @@
       header.innerHTML =
         '<span class="msg-author">AEGIS-9</span>' +
         '<span class="sys-tag">' + escapeHTML(model.tag) + '</span>' +
+        (message.failed ? '<span class="sys-tag is-muted">ERROR</span>' : '') +
         (message.stopped ? '<span class="sys-tag is-muted">STOPPED</span>' : '') +
         '<time class="msg-time" datetime="' + escapeHTML(isoTime(message.createdAt)) + '">' + escapeHTML(formatTime(message.createdAt)) + '</time>';
     }
@@ -657,8 +770,11 @@
 
   function finishStream(stopped) {
     if (!stream) return false;
-    const { chatId, messageId } = stream;
+    const { chatId, messageId, controller } = stream;
     if (stream.timer) window.clearTimeout(stream.timer);
+    if (controller) {
+      try { controller.abort(); } catch (error) { /* ignore */ }
+    }
     stream = null;
 
     const chat = state.chats.find((item) => item.id === chatId);
@@ -667,7 +783,7 @@
       delete message.streaming;
       if (stopped) {
         message.stopped = true;
-        if (!message.content.trim()) message.content = '*Generation stopped before any output.*';
+        if (!message.content.trim()) message.content = STOPPED_EMPTY_TEXT;
       } else if (!message.content.trim()) {
         message.content = '*No response was generated.*';
       }
@@ -734,8 +850,17 @@
       resetComposerHeight();
     }
 
-    const full = buildResponse(text, chat.model);
-    stream = { chatId: chat.id, messageId: assistantMessage.id, full, index: 0, timer: null };
+    const history = chatHistoryForAPI(chat);
+    const controller = new AbortController();
+    const currentStream = {
+      chatId: chat.id,
+      messageId: assistantMessage.id,
+      full: '',
+      index: 0,
+      timer: null,
+      controller,
+    };
+    stream = currentStream;
     lastStreamPersist = Date.now();
     autoFollow = true;
 
@@ -753,7 +878,26 @@
       input.focus({ preventScroll: true });
     }
 
-    scheduleChunk(300);
+    requestLiveReply(history, chat.model, controller.signal)
+      .then((reply) => {
+        if (!streamIsCurrent(currentStream, assistantMessage.id)) return;
+        currentStream.controller = null;
+        currentStream.full = reply;
+        currentStream.index = 0;
+        scheduleChunk(30);
+      })
+      .catch((error) => {
+        if (!streamIsCurrent(currentStream, assistantMessage.id)) return;
+        if (error && error.name === 'AbortError') return;
+        currentStream.controller = null;
+        if (error && error.code === 'ENDPOINT_MISSING') {
+          currentStream.full = LOCAL_REPLY_NOTE + buildResponse(text, chat.model);
+          currentStream.index = 0;
+          scheduleChunk(120);
+          return;
+        }
+        failStream(currentStream, assistantMessage.id, error && error.message);
+      });
   }
 
   function newChat() {
@@ -795,6 +939,9 @@
   function clearAllChats() {
     if (stream) {
       if (stream.timer) window.clearTimeout(stream.timer);
+      if (stream.controller) {
+        try { stream.controller.abort(); } catch (error) { /* ignore */ }
+      }
       stream = null;
     }
     state.chats = [];
@@ -835,6 +982,9 @@
     const wasActive = state.activeChatId === chatId;
     if (stream && stream.chatId === chatId) {
       if (stream.timer) window.clearTimeout(stream.timer);
+      if (stream.controller) {
+        try { stream.controller.abort(); } catch (error) { /* ignore */ }
+      }
       stream = null;
     }
     state.chats = state.chats.filter((item) => item.id !== chatId);
