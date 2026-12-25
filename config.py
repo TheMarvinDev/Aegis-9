@@ -9,8 +9,8 @@ from typing import Mapping, Optional
 
 from dotenv import load_dotenv
 
-DEFAULT_BASE_URL = "https://api.openuncensored.com/v1"
-DEFAULT_MODEL = "qwen4-35b-a3b-uncensored"
+DEFAULT_BASE_URL = "https://api.inferway.ai/v1"
+DEFAULT_MODEL = "qwen/qwen4-35b-a3b-uncensored"
 DEFAULT_MAX_TOKENS = 1200
 
 
@@ -53,7 +53,7 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         parsed = None
     if parsed is None or not parsed.scheme or not parsed.netloc:
         raise ConfigError(
-            "QWEN_BASE_URL must be a valid URL, such as https://api.openuncensored.com/v1."
+            "QWEN_BASE_URL must be a valid URL, such as https://api.inferway.ai/v1."
         )
     if parsed.scheme not in ("http", "https"):
         raise ConfigError("QWEN_BASE_URL must start with http:// or https://.")
