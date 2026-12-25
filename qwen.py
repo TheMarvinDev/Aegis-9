@@ -60,6 +60,7 @@ class QwenClient:
         base_url: str,
         model: str,
         max_tokens: int,
+        reasoning_effort: str = "none",
         timeout: float = 120.0,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     ) -> None:
@@ -74,6 +75,7 @@ class QwenClient:
         self.endpoint = f"{base_url.rstrip('/')}/chat/completions"
         self.model = model
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
         self.timeout = timeout
         self.system_prompt = system_prompt
 
@@ -95,6 +97,8 @@ class QwenClient:
         }
         if isinstance(self.max_tokens, int) and self.max_tokens > 0:
             body["max_tokens"] = self.max_tokens
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -133,8 +137,12 @@ class QwenClient:
             raise QwenError("The model API returned no choices.", 502)
 
         message = first.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        text = _read_content(content).strip()
+        message = message if isinstance(message, dict) else {}
+        text = _read_content(message.get("content")).strip()
+        if not text:
+            # Some thinking models put all text in reasoning_content when the
+            # token budget runs out before the final answer starts.
+            text = _read_content(message.get("reasoning_content")).strip()
         if not text:
             raise QwenError("The model API returned an empty answer.", 502)
 

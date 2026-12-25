@@ -291,6 +291,7 @@ def main() -> int:
         base_url=config.qwen_base_url,
         model=config.qwen_model,
         max_tokens=config.qwen_max_tokens,
+        reasoning_effort=config.qwen_reasoning_effort,
     )
     memory = MemoryStore(config.memory_db_path)
     client = AegisClient(config, qwen, memory)
