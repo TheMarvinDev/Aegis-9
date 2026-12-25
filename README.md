@@ -1,14 +1,19 @@
 # Aegis-9
 
-Aegis-9 is a Discord bot that answers questions with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python.
+Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python.
 
-## Command
+## Commands and chat
 
-| Command | What it does |
+| How you talk to the bot | What happens |
 | --- | --- |
+| Any message in a channel | The bot reads the message and replies with an answer. A ping is not needed. |
+| Ping the bot in a message | The bot answers the rest of the message. |
+| Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
 
-Each `/ask` call is independent. The bot does not keep conversation history between calls. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+The bot ignores messages from itself and from other bots. It does not answer direct messages. Each call is independent; the bot does not keep a conversation history between calls. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+
+Each message the bot reads is sent to the model and uses tokens. Use the bot in channels you can moderate.
 
 ## Setup
 
@@ -28,8 +33,9 @@ To use another OpenAI-compatible provider, such as OpenUncensored, change `QWEN_
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and select **New Application**.
 2. Name it `Aegis-9` and create it.
 3. Open **Bot**, select **Reset Token**, and copy the token. Put it in `DISCORD_TOKEN`.
-4. Open **OAuth2 -> URL Generator**. Select the `bot` and `applications.commands` scopes. Under bot permissions, select **Send Messages**.
-5. Open the generated URL and add the bot to your server. No privileged intents are needed.
+4. Open **Bot -> Privileged Gateway Intents** and turn on **Message Content Intent**. The bot cannot read normal chat without it.
+5. Open **OAuth2 -> URL Generator**. Select the `bot` and `applications.commands` scopes. Under bot permissions, select **Send Messages** and **Read Message History**.
+6. Open the generated URL and add the bot to your server.
 
 To make `/ask` appear at once, turn on Developer Mode in Discord, right-click your server, choose **Copy Server ID**, and put it in `DISCORD_GUILD_ID`. Without this ID, the bot registers `/ask` globally, which can take up to an hour.
 
@@ -62,7 +68,7 @@ Then start the bot:
 python main.py
 ```
 
-The bot logs in and registers `/ask`. The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear.
+The bot logs in and registers `/ask`. The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear. Plain messages work right away in channels the bot can read.
 
 On a host such as Railway, set the start command to `python main.py` and add the same environment variables in the service settings.
 
