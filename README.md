@@ -1,6 +1,6 @@
 # Aegis-9
 
-Aegis-9 is a Discord bot that answers questions with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. OpenUncensored is the default provider.
+Aegis-9 is a Discord bot that answers questions with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. OpenUncensored is the default provider. The bot is written in Python.
 
 ## Command
 
@@ -35,16 +35,18 @@ To make `/ask` appear at once, turn on Developer Mode in Discord, right-click yo
 
 ### 3. Install and run
 
-You need Node.js 20 or newer.
+You need Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/TheMarvinDev/Aegis-9.git
 cd Aegis-9
-npm install
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 cp .env.example .env
 ```
 
-On Windows, use `copy .env.example .env` instead of `cp`.
+On Windows, use `.venv\Scripts\activate` to activate the environment and `copy .env.example .env` instead of `cp`.
 
 Edit `.env` and fill in these values:
 
@@ -57,10 +59,12 @@ DISCORD_GUILD_ID=your_server_id
 Then start the bot:
 
 ```bash
-npm start
+python main.py
 ```
 
 The bot logs in and registers `/ask`. The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear.
+
+On a host such as Railway, set the start command to `python main.py` and add the same environment variables in the service settings.
 
 ## Configuration
 
@@ -76,13 +80,13 @@ The bot logs in and registers `/ask`. The console shows when Aegis-9 is online. 
 ## Project files
 
 ```text
-src/index.js    Discord client, /ask command and command registration
-src/qwen.js     Qwen API client
-src/config.js   Environment variable loading and checks
-src/format.js   Long answer splitting for Discord messages
+main.py         Discord client, /ask command and command registration
+qwen.py         Qwen API client
+config.py       Environment variable loading and checks
+formatting.py   Long answer splitting for Discord messages
 ```
 
-Run `npm run check` to syntax-check the source files.
+Run `python -m py_compile main.py qwen.py config.py formatting.py` to syntax-check the source files.
 
 ## Note about the model
 
