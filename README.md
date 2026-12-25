@@ -7,11 +7,18 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 | How you talk to the bot | What happens |
 | --- | --- |
 | Any message in a channel | The bot reads the message and replies with an answer. A ping is not needed. |
-| Ping the bot in a message | The bot answers the rest of the message. |
+| Ping the bot in a message | The bot answers the rest of the message. A ping with no text also gets an answer. |
 | Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
+| `/forget` | Clears the stored chat memory for the current channel. Your message is only visible to you. |
 
-The bot ignores messages from itself and from other bots. It does not answer direct messages. Each call is independent; the bot does not keep a conversation history between calls. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+The bot ignores messages from itself and from other bots. It does not answer direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+
+## Memory
+
+The bot keeps a chat memory for each channel. It saves every message it reads and every answer it sends in a local database file, `aegis9_memory.db` by default. The memory lasts across bot restarts. The stored history has no size limit and old messages are not deleted, unless you run `/forget` or delete the file.
+
+The model has a finite context window, so each answer uses only the newest stored messages that fit in `MEMORY_MAX_CHARS` characters (12,000 by default). If you run the bot on a host, put `MEMORY_DB_PATH` on a disk that lasts, not on a temporary disk.
 
 Each message the bot reads is sent to the model and uses tokens. Use the bot in channels you can moderate.
 
@@ -82,17 +89,20 @@ On a host such as Railway, set the start command to `python main.py` and add the
 | `QWEN_MODEL` | No | `qwen/qwen4-35b-a3b-uncensored` | Model ID. |
 | `QWEN_MAX_TOKENS` | No | `1200` | Maximum tokens in one answer. Lower it to limit spend. |
 | `DISCORD_GUILD_ID` | No | — | Server ID for instant `/ask` registration. Empty means global. |
+| `MEMORY_DB_PATH` | No | `aegis9_memory.db` | File where the bot keeps chat memory. |
+| `MEMORY_MAX_CHARS` | No | `12000` | Maximum past chat text sent to the model per answer. |
 
 ## Project files
 
 ```text
-main.py         Discord client, /ask command and command registration
+main.py         Discord client, /ask and /forget commands, chat replies
 qwen.py         Qwen API client
 config.py       Environment variable loading and checks
 formatting.py   Long answer splitting for Discord messages
+memory.py       Chat memory stored in a local SQLite file
 ```
 
-Run `python -m py_compile main.py qwen.py config.py formatting.py` to syntax-check the source files.
+Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py` to syntax-check the source files.
 
 ## Note about the model
 

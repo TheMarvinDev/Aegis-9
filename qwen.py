@@ -11,7 +11,9 @@ import aiohttp
 DEFAULT_SYSTEM_PROMPT = (
     "You are Aegis-9, a helpful assistant in a Discord server. Answer directly and clearly. "
     "Use short paragraphs and simple Markdown that reads well in Discord. "
-    "If you are unsure, say so."
+    "You see recent chat from the Discord channel. Each user line starts with the name "
+    "of the person who wrote it. Use the chat to follow the conversation and address "
+    "people by name. If you are unsure, say so."
 )
 
 
@@ -75,13 +77,21 @@ class QwenClient:
         self.timeout = timeout
         self.system_prompt = system_prompt
 
-    async def ask(self, prompt: str) -> str:
+    async def ask(
+        self,
+        prompt: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> str:
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": self.system_prompt}
+        ]
+        if history:
+            messages.extend(history)
+        messages.append({"role": "user", "content": prompt})
+
         body: dict[str, Any] = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": self.system_prompt},
-                {"role": "user", "content": prompt},
-            ],
+            "messages": messages,
         }
         if isinstance(self.max_tokens, int) and self.max_tokens > 0:
             body["max_tokens"] = self.max_tokens

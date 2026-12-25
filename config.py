@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 DEFAULT_BASE_URL = "https://api.inferway.ai/v1"
 DEFAULT_MODEL = "qwen/qwen4-35b-a3b-uncensored"
 DEFAULT_MAX_TOKENS = 1200
+DEFAULT_MEMORY_DB_PATH = "aegis9_memory.db"
+DEFAULT_MEMORY_MAX_CHARS = 12000
 
 
 class ConfigError(ValueError):
@@ -26,6 +28,8 @@ class Config:
     qwen_base_url: str
     qwen_model: str
     qwen_max_tokens: int
+    memory_db_path: str
+    memory_max_chars: int
 
 
 def _value(env: Mapping[str, str], name: str) -> str:
@@ -69,6 +73,17 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     else:
         max_tokens = DEFAULT_MAX_TOKENS
 
+    raw_memory_chars = _value(env, "MEMORY_MAX_CHARS")
+    if raw_memory_chars:
+        try:
+            memory_max_chars = int(raw_memory_chars)
+        except ValueError:
+            memory_max_chars = 0
+        if memory_max_chars < 1:
+            raise ConfigError("MEMORY_MAX_CHARS must be a positive whole number.")
+    else:
+        memory_max_chars = DEFAULT_MEMORY_MAX_CHARS
+
     raw_guild_id = _value(env, "DISCORD_GUILD_ID")
     if raw_guild_id and not re.fullmatch(r"\d+", raw_guild_id):
         raise ConfigError("DISCORD_GUILD_ID must be a numeric Discord server ID, or empty.")
@@ -81,4 +96,6 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         qwen_base_url=base_url,
         qwen_model=_value(env, "QWEN_MODEL") or DEFAULT_MODEL,
         qwen_max_tokens=max_tokens,
+        memory_db_path=_value(env, "MEMORY_DB_PATH") or DEFAULT_MEMORY_DB_PATH,
+        memory_max_chars=memory_max_chars,
     )

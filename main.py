@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import sys
 
 import discord
@@ -10,11 +12,13 @@ from discord import app_commands
 
 from config import Config, ConfigError, load_config
 from formatting import split_message
+from memory import MemoryStore
 from qwen import QwenClient, QwenError
 
 log = logging.getLogger("aegis9")
 
 PROMPT_MAX_LENGTH = 6000
+PING_ONLY_TEXT = "(pinged you with no other text)"
 
 
 def user_message_for(error: QwenError) -> str:
@@ -35,15 +39,29 @@ def user_message_for(error: QwenError) -> str:
 
 
 class AegisClient(discord.Client):
-    def __init__(self, config: Config, qwen: QwenClient) -> None:
+    def __init__(
+        self,
+        config: Config,
+        qwen: QwenClient,
+        memory: MemoryStore | None = None,
+    ) -> None:
         intents = discord.Intents.default()
         intents.guild_messages = True
         intents.message_content = True
         super().__init__(intents=intents)
         self.config = config
         self.qwen = qwen
+        self.memory = memory or MemoryStore(config.memory_db_path)
         self.tree = app_commands.CommandTree(self)
+        self._channel_locks: dict[int, asyncio.Lock] = {}
         self._register_commands()
+
+    def _lock_for(self, channel_id: int) -> asyncio.Lock:
+        lock = self._channel_locks.get(channel_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._channel_locks[channel_id] = lock
+        return lock
 
     def _register_commands(self) -> None:
         @self.tree.command(name="ask", description="Ask Aegis-9 a question")
@@ -65,8 +83,19 @@ class AegisClient(discord.Client):
                 log.exception("Could not acknowledge /ask")
                 return
 
+            channel_id = interaction.channel_id or 0
+            author = self._author_name(interaction.user)
+            line = f"{author}: {prompt}"
+
             try:
-                answer = await self.qwen.ask(prompt)
+                async with self._lock_for(channel_id):
+                    history = await self.memory.history(
+                        channel_id,
+                        max(0, self.config.memory_max_chars - len(line)),
+                    )
+                    answer = await self.qwen.ask(line, history=history)
+                    await self.memory.add(channel_id, "user", author, prompt)
+                    await self.memory.add(channel_id, "assistant", "", answer)
             except QwenError as error:
                 log.error("Qwen API request failed: %s", error)
                 await self._edit_reply(interaction, user_message_for(error))
@@ -89,28 +118,57 @@ class AegisClient(discord.Client):
             except discord.HTTPException:
                 log.exception("Could not send the answer to Discord")
 
+        @self.tree.command(
+            name="forget", description="Clear the stored chat memory for this channel"
+        )
+        async def forget(interaction: discord.Interaction) -> None:
+            try:
+                removed = await self.memory.clear(interaction.channel_id or 0)
+            except Exception:
+                log.exception("Could not clear the chat memory")
+                await interaction.response.send_message(
+                    "I could not clear the memory. Check the bot logs.", ephemeral=True
+                )
+                return
+            await interaction.response.send_message(
+                f"I forgot {removed} stored message(s) in this channel.", ephemeral=True
+            )
+
     async def on_message(self, message: discord.Message) -> None:
         if self.user is None or message.author.id == self.user.id or message.author.bot:
             return
         if message.guild is None:
             return
 
-        prompt = self._strip_mention(message.content)
-        if not prompt:
+        mentioned = any(user.id == self.user.id for user in message.mentions)
+        text = self._message_text(message)
+        if not text and not mentioned:
             return
+        if not text:
+            text = PING_ONLY_TEXT
+
+        author = self._author_name(message.author)
+        plain_line = f"{author}: {text}"
 
         context = await self._reply_context(message)
-        if context:
-            prompt = f"{context}\n\n{prompt}"
+        prompt = f"{context}\n\n{plain_line}" if context else plain_line
 
+        channel_id = message.channel.id
         log.info(
             "Answering message from %s in #%s.",
             message.author,
             getattr(message.channel, "name", "unknown"),
         )
         try:
-            async with message.channel.typing():
-                answer = await self.qwen.ask(prompt)
+            async with self._lock_for(channel_id):
+                history = await self.memory.history(
+                    channel_id,
+                    max(0, self.config.memory_max_chars - len(prompt)),
+                )
+                async with message.channel.typing():
+                    answer = await self.qwen.ask(prompt, history=history)
+                await self.memory.add(channel_id, "user", author, text)
+                await self.memory.add(channel_id, "assistant", "", answer)
         except QwenError as error:
             log.error("Qwen API request failed: %s", error)
             await self._send(message, user_message_for(error))
@@ -129,10 +187,33 @@ class AegisClient(discord.Client):
         for chunk in chunks:
             await self._send(message, chunk)
 
-    def _strip_mention(self, content: str) -> str:
+    @staticmethod
+    def _author_name(user: object) -> str:
+        display_name = getattr(user, "display_name", None)
+        if isinstance(display_name, str) and display_name.strip():
+            return display_name.strip()
+        name = getattr(user, "name", "")
+        return str(name)
+
+    def _message_text(self, message: discord.Message) -> str:
+        content = message.content or ""
         if self.user is not None:
-            content = content.replace(f"<@{self.user.id}>", " ")
-            content = content.replace(f"<@!{self.user.id}>", " ")
+            own_mention = re.compile(rf"<@!?{self.user.id}>\s*")
+            content = own_mention.sub("", content)
+
+        for user in message.mentions:
+            if self.user is not None and user.id == self.user.id:
+                continue
+            name = self._author_name(user)
+            content = content.replace(f"<@{user.id}>", f"@{name}")
+            content = content.replace(f"<@!{user.id}>", f"@{name}")
+
+        for role in message.role_mentions:
+            content = content.replace(f"<@&{role.id}>", f"@{role.name}")
+
+        for channel in message.channel_mentions:
+            content = content.replace(f"<#{channel.id}>", f"#{channel.name}")
+
         return content.strip()
 
     async def _reply_context(self, message: discord.Message) -> str:
@@ -177,13 +258,13 @@ class AegisClient(discord.Client):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
             log.info(
-                "Slash command /ask registered in server %s.",
+                "Slash commands /ask and /forget registered in server %s.",
                 self.config.discord_guild_id,
             )
         else:
             await self.tree.sync()
             log.info(
-                "Slash command /ask registered globally. "
+                "Slash commands /ask and /forget registered globally. "
                 "Global commands can take up to an hour to appear."
             )
 
@@ -211,7 +292,8 @@ def main() -> int:
         model=config.qwen_model,
         max_tokens=config.qwen_max_tokens,
     )
-    client = AegisClient(config, qwen)
+    memory = MemoryStore(config.memory_db_path)
+    client = AegisClient(config, qwen, memory)
 
     try:
         client.run(config.discord_token, log_handler=None)
