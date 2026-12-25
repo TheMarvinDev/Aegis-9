@@ -6,11 +6,19 @@ import asyncio
 import logging
 import re
 import sys
+import time
 
 import discord
 from discord import app_commands
 
-from config import Config, ConfigError, load_config
+from config import (
+    BOTTALK_COOLDOWN_SECONDS,
+    OWNER_ID,
+    OWNER_NAME,
+    Config,
+    ConfigError,
+    load_config,
+)
 from formatting import split_message
 from memory import MemoryStore
 from qwen import QwenClient, QwenError
@@ -19,6 +27,8 @@ log = logging.getLogger("aegis9")
 
 PROMPT_MAX_LENGTH = 6000
 PING_ONLY_TEXT = "(pinged you with no other text)"
+BOTTALK_FLAG = "bottalk"
+BOTTALK_COMMAND = "!bottalk"
 
 
 def user_message_for(error: QwenError) -> str:
@@ -54,6 +64,7 @@ class AegisClient(discord.Client):
         self.memory = memory or MemoryStore(config.memory_db_path)
         self.tree = app_commands.CommandTree(self)
         self._channel_locks: dict[int, asyncio.Lock] = {}
+        self._bottalk_last: dict[int, float] = {}
         self._register_commands()
 
     def _lock_for(self, channel_id: int) -> asyncio.Lock:
@@ -134,19 +145,113 @@ class AegisClient(discord.Client):
                 f"I forgot {removed} stored message(s) in this channel.", ephemeral=True
             )
 
+        @self.tree.command(
+            name="bottalk",
+            description="Let Aegis-9 talk with other bots in this channel (owner only)",
+        )
+        @app_commands.describe(state="Turn bot talk on or off in this channel")
+        @app_commands.choices(
+            state=[
+                app_commands.Choice(name="on", value="on"),
+                app_commands.Choice(name="off", value="off"),
+            ]
+        )
+        async def bottalk(
+            interaction: discord.Interaction,
+            state: app_commands.Choice[str],
+        ) -> None:
+            if interaction.user.id != OWNER_ID:
+                await interaction.response.send_message(
+                    f"Only {OWNER_NAME}, the owner, can use this command.",
+                    ephemeral=True,
+                )
+                return
+            enabled = state.value == "on"
+            channel_id = interaction.channel_id or 0
+            try:
+                await self.memory.set_flag(BOTTALK_FLAG, channel_id, enabled)
+            except Exception:
+                log.exception("Could not save the bot talk setting")
+                await interaction.response.send_message(
+                    "I could not save the bot talk setting. Check the bot logs.",
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.send_message(
+                self._bottalk_text(enabled), ephemeral=True
+            )
+
+    @staticmethod
+    def _bottalk_text(enabled: bool) -> str:
+        if enabled:
+            return (
+                "Bot talk is on in this channel. I will reply to other bots, "
+                f"with a {int(BOTTALK_COOLDOWN_SECONDS)} second cooldown."
+            )
+        return "Bot talk is off in this channel."
+
+    @staticmethod
+    def _parse_bottalk_command(content: str) -> str | None:
+        parts = (content or "").strip().split()
+        if not parts or parts[0].lower() != BOTTALK_COMMAND:
+            return None
+        if len(parts) == 2 and parts[1].lower() in ("on", "off"):
+            return parts[1].lower()
+        return "invalid"
+
+    async def _handle_bottalk_command(
+        self, message: discord.Message, command: str
+    ) -> None:
+        if message.author.id != OWNER_ID:
+            await self._send(
+                message,
+                f"Only {OWNER_NAME}, the owner, can turn bot talk on or off.",
+            )
+            return
+        if command == "invalid":
+            await self._send(
+                message, f"Use `{BOTTALK_COMMAND} on` or `{BOTTALK_COMMAND} off`."
+            )
+            return
+        enabled = command == "on"
+        try:
+            await self.memory.set_flag(BOTTALK_FLAG, message.channel.id, enabled)
+        except Exception:
+            log.exception("Could not save the bot talk setting")
+            await self._send(
+                message, "I could not save the bot talk setting. Check the bot logs."
+            )
+            return
+        await self._send(message, self._bottalk_text(enabled))
+
     async def on_message(self, message: discord.Message) -> None:
-        if self.user is None or message.author.id == self.user.id or message.author.bot:
+        if self.user is None or message.author.id == self.user.id:
             return
         if message.guild is None:
             return
 
+        channel_id = message.channel.id
+
+        if not message.author.bot:
+            command = self._parse_bottalk_command(message.content)
+            if command is not None:
+                await self._handle_bottalk_command(message, command)
+                return
+        else:
+            try:
+                if not await self.memory.get_flag(BOTTALK_FLAG, channel_id):
+                    return
+            except Exception:
+                log.exception("Could not read the bot talk setting")
+                return
+
         mentioned = any(user.id == self.user.id for user in message.mentions)
         text = self._message_text(message)
         reply_target = await self._reply_target(message)
-        channel_id = message.channel.id
         author = self._author_name(message.author)
+        triggered = mentioned or reply_target is not None or message.author.bot
 
-        if not mentioned and reply_target is None:
+        if not triggered:
             if text:
                 try:
                     async with self._lock_for(channel_id):
@@ -155,7 +260,15 @@ class AegisClient(discord.Client):
                     log.exception("Could not save the chat message")
             return
 
-        if not text:
+        if message.author.bot:
+            if not text:
+                return
+            now = time.monotonic()
+            last = self._bottalk_last.get(channel_id)
+            if last is not None and now - last < BOTTALK_COOLDOWN_SECONDS:
+                return
+            self._bottalk_last[channel_id] = now
+        elif not text:
             text = PING_ONLY_TEXT
 
         plain_line = f"{author}: {text}"
@@ -274,13 +387,13 @@ class AegisClient(discord.Client):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
             log.info(
-                "Slash commands /ask and /forget registered in server %s.",
+                "Slash commands /ask, /forget and /bottalk registered in server %s.",
                 self.config.discord_guild_id,
             )
         else:
             await self.tree.sync()
             log.info(
-                "Slash commands /ask and /forget registered globally. "
+                "Slash commands /ask, /forget and /bottalk registered globally. "
                 "Global commands can take up to an hour to appear."
             )
 

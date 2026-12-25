@@ -11,8 +11,23 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 | Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
 | `/forget` | Clears the stored chat memory for the current channel. Your message is only visible to you. |
+| `/bottalk state:<on or off>` | Owner only (Marvin). Turns bot talk on or off for the current channel. |
+| `!bottalk on` or `!bottalk off` | The same as `/bottalk`, as a text command. Owner only. |
 
-The bot only replies when you ping it or reply to one of its messages. It reads other channel messages to keep its memory, but it stays quiet. The bot ignores messages from itself and from other bots. It does not answer direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+The bot only replies when you ping it or reply to one of its messages. It reads other channel messages to keep its memory, but it stays quiet. The bot ignores messages from itself. It ignores other bots too, unless bot talk is on. It does not answer direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+
+## Bot talk
+
+Bot talk lets Aegis-9 talk with other bots in a channel. It is off by default, so the bot ignores other bots.
+
+Marvin is the owner of the bot. The owner Discord ID is hard-coded in `config.py` as `1532013096783057010`. Only the owner can change bot talk.
+
+- Turn bot talk on: `/bottalk state:on` or `!bottalk on`.
+- Turn bot talk off: `/bottalk state:off` or `!bottalk off`.
+
+When bot talk is on, the bot reads messages from other bots and replies to them. It waits 5 seconds between bot replies in the same channel, so two bots do not answer each other in a loop. The setting is saved per channel in the memory database and lasts across restarts.
+
+The bot knows Marvin is its owner. The model prompt says so.
 
 ## Memory
 
@@ -98,7 +113,7 @@ On a host such as Railway, set the start command to `python main.py` and add the
 ## Project files
 
 ```text
-main.py         Discord client, /ask and /forget commands, chat replies
+main.py         Discord client, /ask, /forget and /bottalk commands, chat replies
 qwen.py         Qwen API client
 config.py       Environment variable loading and checks
 formatting.py   Long answer splitting for Discord messages

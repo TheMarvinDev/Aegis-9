@@ -40,6 +40,14 @@ class MemoryStore:
                     "CREATE INDEX IF NOT EXISTS idx_messages_channel "
                     "ON messages (channel_id, id)"
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )
+                    """
+                )
         finally:
             conn.close()
 
@@ -99,6 +107,39 @@ class MemoryStore:
         finally:
             conn.close()
 
+    @staticmethod
+    def _flag_key(name: str, channel_id: int) -> str:
+        return f"{name}:{channel_id}"
+
+    def _get_flag(self, name: str, channel_id: int) -> bool:
+        if not self._ready:
+            self._setup()
+            self._ready = True
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (self._flag_key(name, channel_id),),
+            ).fetchone()
+        finally:
+            conn.close()
+        return row is not None and row[0] == "1"
+
+    def _set_flag(self, name: str, channel_id: int, enabled: bool) -> None:
+        if not self._ready:
+            self._setup()
+            self._ready = True
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (self._flag_key(name, channel_id), "1" if enabled else "0"),
+                )
+        finally:
+            conn.close()
+
     async def add(self, channel_id: int, role: str, author: str, content: str) -> None:
         async with self._lock:
             await asyncio.to_thread(self._add, channel_id, role, author, content)
@@ -112,3 +153,11 @@ class MemoryStore:
     async def clear(self, channel_id: int) -> int:
         async with self._lock:
             return await asyncio.to_thread(self._clear, channel_id)
+
+    async def get_flag(self, name: str, channel_id: int) -> bool:
+        async with self._lock:
+            return await asyncio.to_thread(self._get_flag, name, channel_id)
+
+    async def set_flag(self, name: str, channel_id: int, enabled: bool) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._set_flag, name, channel_id, enabled)

@@ -17,6 +17,11 @@ REASONING_EFFORTS = ("none", "low", "medium", "high")
 DEFAULT_MEMORY_DB_PATH = "aegis9_memory.db"
 DEFAULT_MEMORY_MAX_CHARS = 12000
 
+# The bot owner is fixed to Marvin. Only the owner can change bot talk.
+OWNER_ID = 1532013096783057010
+OWNER_NAME = "Marvin"
+BOTTALK_COOLDOWN_SECONDS = 5.0
+
 
 class ConfigError(ValueError):
     """Raised when the environment configuration is missing or invalid."""
