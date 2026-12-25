@@ -1,6 +1,6 @@
 # Aegis-9
 
-Aegis-9 is a Discord bot that answers questions with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. OpenUncensored is the default provider. The bot is written in Python.
+Aegis-9 is a Discord bot that answers questions with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python.
 
 ## Command
 
@@ -14,14 +14,14 @@ Each `/ask` call is independent. The bot does not keep conversation history betw
 
 ### 1. Get the Qwen 4 uncensored API key
 
-Buy a prepaid key at [openuncensored.com/credits](https://openuncensored.com/credits). The key starts with `ou-`. OpenUncensored charges the key per token and has no monthly fee.
+Create a free account or sign in at [inferway.ai](https://inferway.ai), then create an API key in the console. The key starts with `inferway_`. Inferway has a free daily token tier for Qwen4 Uncensored and bills paid usage per token.
 
 The default settings call:
 
-- Base URL: `https://api.openuncensored.com/v1`
-- Model: `qwen4-35b-a3b-uncensored`
+- Base URL: `https://api.inferway.ai/v1`
+- Model: `qwen/qwen4-35b-a3b-uncensored`
 
-To use another OpenAI-compatible provider, change `QWEN_BASE_URL` and `QWEN_MODEL` in `.env`. The URL and model ID must match that provider.
+To use another OpenAI-compatible provider, such as OpenUncensored, change `QWEN_BASE_URL`, `QWEN_MODEL` and `QWEN_API_KEY` in `.env`. The URL and model ID must match that provider.
 
 ### 2. Create the Discord bot
 
@@ -52,7 +52,7 @@ Edit `.env` and fill in these values:
 
 ```dotenv
 DISCORD_TOKEN=your_discord_bot_token
-QWEN_API_KEY=ou-your_api_key
+QWEN_API_KEY=inferway_your_api_key
 DISCORD_GUILD_ID=your_server_id
 ```
 
@@ -72,8 +72,8 @@ On a host such as Railway, set the start command to `python main.py` and add the
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | Yes | — | Bot token from the Discord Developer Portal. |
 | `QWEN_API_KEY` | Yes | — | API key for the Qwen 4 uncensored model. |
-| `QWEN_BASE_URL` | No | `https://api.openuncensored.com/v1` | OpenAI-compatible API base URL. |
-| `QWEN_MODEL` | No | `qwen4-35b-a3b-uncensored` | Model ID. Use `qwen4-35b-a3b-uncensored-thinking` for the reasoning version. |
+| `QWEN_BASE_URL` | No | `https://api.inferway.ai/v1` | OpenAI-compatible API base URL. |
+| `QWEN_MODEL` | No | `qwen/qwen4-35b-a3b-uncensored` | Model ID. |
 | `QWEN_MAX_TOKENS` | No | `1200` | Maximum tokens in one answer. Lower it to limit spend. |
 | `DISCORD_GUILD_ID` | No | — | Server ID for instant `/ask` registration. Empty means global. |
 
