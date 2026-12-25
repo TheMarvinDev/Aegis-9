@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 DEFAULT_BASE_URL = "https://api.inferway.ai/v1"
 DEFAULT_MODEL = "qwen/qwen4-35b-a3b-uncensored"
 DEFAULT_MAX_TOKENS = 1200
+DEFAULT_REASONING_EFFORT = "none"
+REASONING_EFFORTS = ("none", "low", "medium", "high")
 DEFAULT_MEMORY_DB_PATH = "aegis9_memory.db"
 DEFAULT_MEMORY_MAX_CHARS = 12000
 
@@ -28,6 +30,7 @@ class Config:
     qwen_base_url: str
     qwen_model: str
     qwen_max_tokens: int
+    qwen_reasoning_effort: str
     memory_db_path: str
     memory_max_chars: int
 
@@ -73,6 +76,14 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     else:
         max_tokens = DEFAULT_MAX_TOKENS
 
+    reasoning_effort = (
+        _value(env, "QWEN_REASONING_EFFORT") or DEFAULT_REASONING_EFFORT
+    ).lower()
+    if reasoning_effort not in REASONING_EFFORTS:
+        raise ConfigError(
+            "QWEN_REASONING_EFFORT must be none, low, medium or high."
+        )
+
     raw_memory_chars = _value(env, "MEMORY_MAX_CHARS")
     if raw_memory_chars:
         try:
@@ -96,6 +107,7 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         qwen_base_url=base_url,
         qwen_model=_value(env, "QWEN_MODEL") or DEFAULT_MODEL,
         qwen_max_tokens=max_tokens,
+        qwen_reasoning_effort=reasoning_effort,
         memory_db_path=_value(env, "MEMORY_DB_PATH") or DEFAULT_MEMORY_DB_PATH,
         memory_max_chars=memory_max_chars,
     )

@@ -33,6 +33,8 @@ The default settings call:
 - Base URL: `https://api.inferway.ai/v1`
 - Model: `qwen/qwen4-35b-a3b-uncensored`
 
+Qwen4 thinks before it answers, and the thinking uses the `QWEN_MAX_TOKENS` budget. In a long chat, the thinking can use all tokens, so the answer is empty. The bot sends `reasoning_effort: none` to turn thinking off and keep answers short. To turn thinking back on, set `QWEN_REASONING_EFFORT` to `low`, `medium` or `high`, and raise `QWEN_MAX_TOKENS` to fit both the thinking and the answer.
+
 To use another OpenAI-compatible provider, such as OpenUncensored, change `QWEN_BASE_URL`, `QWEN_MODEL` and `QWEN_API_KEY` in `.env`. The URL and model ID must match that provider.
 
 ### 2. Create the Discord bot
@@ -88,6 +90,7 @@ On a host such as Railway, set the start command to `python main.py` and add the
 | `QWEN_BASE_URL` | No | `https://api.inferway.ai/v1` | OpenAI-compatible API base URL. |
 | `QWEN_MODEL` | No | `qwen/qwen4-35b-a3b-uncensored` | Model ID. |
 | `QWEN_MAX_TOKENS` | No | `1200` | Maximum tokens in one answer. Lower it to limit spend. |
+| `QWEN_REASONING_EFFORT` | No | `none` | Thinking level: `none`, `low`, `medium` or `high`. `none` stops empty answers. |
 | `DISCORD_GUILD_ID` | No | — | Server ID for instant `/ask` registration. Empty means global. |
 | `MEMORY_DB_PATH` | No | `aegis9_memory.db` | File where the bot keeps chat memory. |
 | `MEMORY_MAX_CHARS` | No | `12000` | Maximum past chat text sent to the model per answer. |
