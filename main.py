@@ -36,7 +36,10 @@ def user_message_for(error: QwenError) -> str:
 
 class AegisClient(discord.Client):
     def __init__(self, config: Config, qwen: QwenClient) -> None:
-        super().__init__(intents=discord.Intents.default())
+        intents = discord.Intents.default()
+        intents.guild_messages = True
+        intents.message_content = True
+        super().__init__(intents=intents)
         self.config = config
         self.qwen = qwen
         self.tree = app_commands.CommandTree(self)
@@ -85,6 +88,81 @@ class AegisClient(discord.Client):
                     await interaction.followup.send(chunk)
             except discord.HTTPException:
                 log.exception("Could not send the answer to Discord")
+
+    async def on_message(self, message: discord.Message) -> None:
+        if self.user is None or message.author.id == self.user.id or message.author.bot:
+            return
+        if message.guild is None:
+            return
+
+        prompt = self._strip_mention(message.content)
+        if not prompt:
+            return
+
+        context = await self._reply_context(message)
+        if context:
+            prompt = f"{context}\n\n{prompt}"
+
+        log.info(
+            "Answering message from %s in #%s.",
+            message.author,
+            getattr(message.channel, "name", "unknown"),
+        )
+        try:
+            async with message.channel.typing():
+                answer = await self.qwen.ask(prompt)
+        except QwenError as error:
+            log.error("Qwen API request failed: %s", error)
+            await self._send(message, user_message_for(error))
+            return
+        except Exception:
+            log.exception("Unexpected error while asking the model")
+            await self._send(
+                message,
+                "Something went wrong while contacting the model. Check the bot logs.",
+            )
+            return
+
+        chunks = split_message(answer)
+        if not chunks:
+            chunks = ["(The model returned an empty answer.)"]
+        for chunk in chunks:
+            await self._send(message, chunk)
+
+    def _strip_mention(self, content: str) -> str:
+        if self.user is not None:
+            content = content.replace(f"<@{self.user.id}>", " ")
+            content = content.replace(f"<@!{self.user.id}>", " ")
+        return content.strip()
+
+    async def _reply_context(self, message: discord.Message) -> str:
+        reference = message.reference
+        if reference is None:
+            return ""
+
+        target = reference.resolved
+        if target is None and reference.message_id is not None:
+            try:
+                target = await message.channel.fetch_message(reference.message_id)
+            except discord.HTTPException:
+                return ""
+
+        if not isinstance(target, discord.Message) or self.user is None:
+            return ""
+        if target.author.id != self.user.id:
+            return ""
+
+        text = (target.content or "").strip()
+        if not text:
+            return ""
+        return "You (Aegis-9) wrote this earlier in the channel:\n" + text[:2000]
+
+    @staticmethod
+    async def _send(message: discord.Message, content: str) -> None:
+        try:
+            await message.reply(content, mention_author=False)
+        except discord.HTTPException:
+            log.exception("Could not send the answer to Discord")
 
     @staticmethod
     async def _edit_reply(interaction: discord.Interaction, content: str) -> None:
@@ -142,8 +220,8 @@ def main() -> int:
         return 1
     except discord.PrivilegedIntentsRequired:
         log.error(
-            "Discord login failed. The bot needs no privileged intents; "
-            "leave them turned off in the Discord Developer Portal."
+            "Discord login failed. Turn on Message Content Intent in the Discord "
+            "Developer Portal: your app -> Bot -> Privileged Gateway Intents."
         )
         return 1
     return 0
