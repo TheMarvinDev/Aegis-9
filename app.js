@@ -8,7 +8,10 @@
   const { STARTERS, buildResponse } = window.AegisResponses;
 
   const STORAGE_KEY = 'aegis9.chat.state.v1';
+  const ACCOUNT_KEY = 'aegis9.account.v1';
   const CHAT_ENDPOINT = '/api/chat';
+  const CONFIG_ENDPOINT = '/api/config';
+  const GOOGLE_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
   const DEFAULT_MODEL = 'core';
   const STOPPED_EMPTY_TEXT = '*Generation stopped before any output.*';
   const LOCAL_REPLY_NOTE = '> **Local demo reply.** The live Qwen chat is not available here.\n\n';
@@ -42,8 +45,12 @@
     composerForm: $('composer-form'),
     promptInput: $('prompt-input'),
     sendBtn: $('send-btn'),
+    stopRow: $('stop-row'),
     stopBtn: $('stop-btn'),
+    regenerateBtn: $('regenerate-btn'),
     mobileNewChatBtn: $('mobile-new-chat-btn'),
+    accountBtn: $('account-btn'),
+    sidebarAccount: $('sidebar-account'),
     toast: $('toast'),
     renameDialog: $('rename-dialog'),
     renameForm: $('rename-form'),
@@ -60,6 +67,11 @@
     settingsDone: $('settings-done'),
     settingsClear: $('settings-clear'),
     settingsModel: $('settings-model'),
+    settingsAccount: $('settings-account'),
+    authDialog: $('auth-dialog'),
+    authTitle: $('auth-title'),
+    authBody: $('auth-body'),
+    authClose: $('auth-close'),
   };
 
   const mobileMedia = window.matchMedia(MOBILE_QUERY);
@@ -72,6 +84,9 @@
   let renameChatId = null;
   let lastStreamPersist = 0;
   let storageWarned = false;
+  let account = loadAccount();
+  let googleClientId = '';
+  let googleScriptPromise = null;
 
   /* ------------------------------------------------------------------ helpers */
 
@@ -148,6 +163,7 @@
         message.model = MODELS[item.model] ? item.model : fallbackModel;
         if (item.failed) message.failed = true;
         if (item.stopped || wasStreaming) message.stopped = true;
+        if (item.feedback === 'up' || item.feedback === 'down') message.feedback = item.feedback;
       }
       messages.push(message);
     }
@@ -209,6 +225,310 @@
         showToast('Could not save. Browser storage is unavailable or full.');
       }
     }
+  }
+
+  /* -------------------------------------------------------------------- account */
+
+  const GOOGLE_G_SVG =
+    '<svg class="google-g" viewBox="0 0 48 48" aria-hidden="true" focusable="false">' +
+      '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>' +
+      '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>' +
+      '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>' +
+      '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>' +
+    '</svg>';
+
+  function loadAccount() {
+    try {
+      const raw = localStorage.getItem(ACCOUNT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const email = typeof parsed.email === 'string' ? parsed.email.trim() : '';
+      const name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
+      if (!email) return null;
+      return {
+        name: name || email.split('@')[0],
+        email,
+        picture: typeof parsed.picture === 'string' ? parsed.picture : '',
+        provider: parsed.provider === 'google' ? 'google' : 'email',
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function saveAccount() {
+    try {
+      if (account) localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account));
+      else localStorage.removeItem(ACCOUNT_KEY);
+    } catch (error) { /* ignore */ }
+  }
+
+  function initialsFor(value) {
+    const clean = String(value || '').trim();
+    if (!clean) return '?';
+    const parts = clean.split(/[\s._-]+/).filter(Boolean);
+    const first = Array.from(parts[0] || clean)[0] || '?';
+    const last = parts.length > 1 ? (Array.from(parts[parts.length - 1])[0] || '') : '';
+    return (first + last).toUpperCase();
+  }
+
+  function firstNameFor(acc) {
+    const name = String(acc && acc.name || '').trim();
+    return name ? name.split(/\s+/)[0] : '';
+  }
+
+  function pfpInner(acc) {
+    const initials = escapeHTML(initialsFor(acc.name || acc.email));
+    const picture = acc.picture
+      ? '<img class="pfp-img" src="' + escapeHTML(acc.picture) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">'
+      : '';
+    return picture + '<span class="pfp-initials">' + initials + '</span>';
+  }
+
+  function pfpHTML(acc, extraClass) {
+    return '<span class="pfp ' + (extraClass || '') + '" aria-hidden="true">' + pfpInner(acc) + '</span>';
+  }
+
+  function renderAccountUI() {
+    if (els.sidebarAccount) {
+      if (account) {
+        els.sidebarAccount.innerHTML =
+          '<div class="account-row">' +
+            '<button class="account-main" type="button" data-account-action="open" title="Account">' +
+              pfpHTML(account) +
+              '<span class="account-meta">' +
+                '<span class="account-name">' + escapeHTML(account.name) + '</span>' +
+                '<span class="account-mail">' + escapeHTML(account.email) + '</span>' +
+              '</span>' +
+            '</button>' +
+            '<button class="chat-action-btn" type="button" data-account-action="signout" aria-label="Sign out" title="Sign out">' + icon('logout') + '</button>' +
+          '</div>';
+      } else {
+        els.sidebarAccount.innerHTML =
+          '<button class="account-main" type="button" data-account-action="open" title="Sign up or log in">' +
+            '<span class="pfp account-pfp-icon" aria-hidden="true">' + icon('person') + '</span>' +
+            '<span class="account-meta">' +
+              '<span class="account-name">Sign up or log in</span>' +
+              '<span class="account-mail">Use Google or email</span>' +
+            '</span>' +
+          '</button>';
+      }
+    }
+
+    if (els.accountBtn) {
+      els.accountBtn.classList.toggle('has-account', Boolean(account));
+      if (account) {
+        els.accountBtn.innerHTML = pfpHTML(account);
+        els.accountBtn.setAttribute('aria-label', 'Account: ' + account.name);
+        els.accountBtn.title = 'Account';
+      } else {
+        els.accountBtn.innerHTML = icon('person') + '<span class="account-btn-label">Sign up</span>';
+        els.accountBtn.setAttribute('aria-label', 'Sign up or log in');
+        els.accountBtn.title = 'Sign up or log in';
+      }
+    }
+
+    if (els.settingsAccount) els.settingsAccount.textContent = account ? account.email : 'Guest';
+  }
+
+  function refreshAccountUI() {
+    const chat = activeChat();
+    const atBottom = !chat || isNearBottom();
+    renderAccountUI();
+    renderConversation();
+    renderComposerState();
+    if (chat && atBottom) scrollToBottom();
+  }
+
+  function setAccount(next, toastText) {
+    account = next;
+    saveAccount();
+    if (els.authDialog && els.authDialog.open) els.authDialog.close();
+    refreshAccountUI();
+    if (toastText) showToast(toastText);
+  }
+
+  function signOut() {
+    if (!account) return;
+    account = null;
+    saveAccount();
+    if (els.authDialog && els.authDialog.open) els.authDialog.close();
+    refreshAccountUI();
+    showToast('Signed out');
+  }
+
+  function authNotice(message) {
+    const error = $('auth-error');
+    if (!error) {
+      if (message) showToast(message);
+      return;
+    }
+    error.hidden = !message;
+    error.textContent = message || '';
+  }
+
+  function renderAuthBody() {
+    if (!els.authBody) return;
+    if (account) {
+      els.authTitle.textContent = 'Your account';
+      els.authBody.innerHTML =
+        '<div class="auth-profile">' + pfpHTML(account) +
+          '<div class="auth-profile-meta">' +
+            '<span class="auth-profile-name">' + escapeHTML(account.name) + '</span>' +
+            '<span class="auth-profile-mail">' + escapeHTML(account.email) + '</span>' +
+            '<span class="auth-provider">Signed in with ' + (account.provider === 'google' ? 'Google' : 'email') + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn btn-danger-ghost" id="signout-btn" type="button">Sign out</button>' +
+          '<button class="btn btn-primary" id="auth-done-btn" type="button">Done</button>' +
+        '</div>';
+      return;
+    }
+
+    els.authTitle.textContent = 'Sign up or log in';
+    els.authBody.innerHTML =
+      '<p class="modal-text">Use Google or your email to add your name and picture next to your messages. Your chats stay in this browser.</p>' +
+      '<button class="btn-google" id="google-signin-btn" type="button">' + GOOGLE_G_SVG + '<span>Sign up with Google</span></button>' +
+      '<div class="auth-divider"><span>or use your email</span></div>' +
+      '<form class="auth-form" id="email-auth-form" novalidate>' +
+        '<label class="auth-label" for="auth-name">Name</label>' +
+        '<input class="modal-input" id="auth-name" type="text" maxlength="60" autocomplete="name" placeholder="Your name" />' +
+        '<label class="auth-label" for="auth-email">Email</label>' +
+        '<input class="modal-input" id="auth-email" type="email" maxlength="120" autocomplete="email" placeholder="you@example.com" required />' +
+        '<p class="auth-error" id="auth-error" role="alert" hidden></p>' +
+        '<button class="btn btn-primary auth-submit" type="submit">Continue with email</button>' +
+      '</form>' +
+      '<p class="modal-note auth-note">Email sign-up is saved in this browser only. Your picture comes from Gravatar, or a generated avatar if you have none.</p>';
+  }
+
+  function openAccountDialog() {
+    if (!els.authDialog) return;
+    renderAuthBody();
+    if (!els.authDialog.open) els.authDialog.showModal();
+  }
+
+  function gravatarURL(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    try {
+      if (window.crypto && window.crypto.subtle && typeof window.TextEncoder === 'function' && window.isSecureContext) {
+        const bytes = new window.TextEncoder().encode(clean);
+        return window.crypto.subtle.digest('SHA-256', bytes)
+          .then((buffer) => {
+            const hex = Array.from(new Uint8Array(buffer)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+            return 'https://www.gravatar.com/avatar/' + hex + '?s=128&d=identicon&r=g';
+          })
+          .catch(() => '');
+      }
+    } catch (error) { /* ignore */ }
+    return Promise.resolve('');
+  }
+
+  function handleEmailAuthSubmit(event) {
+    event.preventDefault();
+    const nameInput = $('auth-name');
+    const emailInput = $('auth-email');
+    const email = emailInput ? emailInput.value.trim() : '';
+    const name = nameInput ? nameInput.value.trim() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) {
+      authNotice('Enter a valid email address, like you@example.com.');
+      if (emailInput) emailInput.focus();
+      return;
+    }
+    authNotice('');
+    const submit = event.target.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    gravatarURL(email).then((picture) => {
+      const displayName = name || email.split('@')[0];
+      setAccount({ name: displayName, email, picture, provider: 'email' }, 'Signed in as ' + displayName);
+    });
+  }
+
+  function loadGoogleScript() {
+    if (window.google && window.google.accounts) return Promise.resolve(true);
+    if (googleScriptPromise) return googleScriptPromise;
+    googleScriptPromise = new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = GOOGLE_SCRIPT_SRC;
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve(Boolean(window.google && window.google.accounts));
+      script.onerror = () => { googleScriptPromise = null; resolve(false); };
+      document.head.appendChild(script);
+    });
+    return googleScriptPromise;
+  }
+
+  function startGoogleSignIn() {
+    authNotice('');
+    if (!googleClientId) {
+      authNotice('Google sign-in is not set up yet. Add GOOGLE_CLIENT_ID to the Worker settings, or use your email below.');
+      return;
+    }
+    loadGoogleScript().then((ready) => {
+      const oauth2 = ready && window.google && window.google.accounts ? window.google.accounts.oauth2 : null;
+      if (!oauth2 || typeof oauth2.initTokenClient !== 'function') {
+        authNotice('Could not load Google sign-in. Check your connection and try again.');
+        return;
+      }
+      const button = $('google-signin-btn');
+      if (button) button.disabled = true;
+      const client = oauth2.initTokenClient({
+        client_id: googleClientId,
+        scope: 'openid email profile',
+        callback: (response) => {
+          if (!response || response.error || !response.access_token) {
+            if (button) button.disabled = false;
+            authNotice('Google sign-in was cancelled or blocked. Try again.');
+            return;
+          }
+          fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: 'Bearer ' + response.access_token },
+          })
+            .then((res) => {
+              if (!res.ok) throw new Error('bad status');
+              return res.json();
+            })
+            .then((info) => {
+              if (!info || typeof info.email !== 'string' || !info.email) throw new Error('no email');
+              const displayName = typeof info.name === 'string' && info.name.trim() ? info.name.trim() : info.email.split('@')[0];
+              setAccount({
+                name: displayName,
+                email: info.email,
+                picture: typeof info.picture === 'string' ? info.picture : '',
+                provider: 'google',
+              }, 'Signed in as ' + displayName);
+            })
+            .catch(() => {
+              if (button) button.disabled = false;
+              authNotice('Could not read your Google profile. Try again.');
+            });
+        },
+        error_callback: () => {
+          if (button) button.disabled = false;
+          authNotice('Google sign-in failed or the popup was blocked. Try again.');
+        },
+      });
+      try {
+        client.requestAccessToken({ prompt: 'select_account' });
+      } catch (error) {
+        if (button) button.disabled = false;
+        authNotice('Google sign-in failed. Try again.');
+      }
+    });
+  }
+
+  function loadConfig() {
+    fetch(CONFIG_ENDPOINT, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.googleClientId === 'string') {
+          googleClientId = data.googleClientId.trim();
+          if (googleClientId) loadGoogleScript();
+        }
+      })
+      .catch(() => { /* local static preview has no Worker */ });
   }
 
   /* ---------------------------------------------------------------------- toast */
@@ -422,6 +742,24 @@
     );
   }
 
+  function feedbackHTML(message) {
+    const up = message.feedback === 'up';
+    const down = message.feedback === 'down';
+    return (
+      '<span class="msg-feedback">' +
+        '<button class="feedback-btn is-up" type="button" data-action="feedback-up" aria-label="Like this answer" title="Like" aria-pressed="' + up + '">' + icon('thumb-up') + '</button>' +
+        '<button class="feedback-btn is-down" type="button" data-action="feedback-down" aria-label="Dislike this answer" title="Dislike" aria-pressed="' + down + '">' + icon('thumb-down') + '</button>' +
+      '</span>'
+    );
+  }
+
+  function userAvatarHTML() {
+    if (account) {
+      return '<span class="msg-avatar user-avatar has-pfp" aria-hidden="true">' + pfpInner(account) + '</span>';
+    }
+    return '<span class="msg-avatar user-avatar" aria-hidden="true">' + icon('person') + '</span>';
+  }
+
   function messageHTML(message, chat) {
     const isUser = message.role === 'user';
     const model = MODELS[isUser ? null : (message.model || chat.model)] || MODELS[DEFAULT_MODEL];
@@ -436,7 +774,7 @@
     }
 
     const avatar = isUser
-      ? '<span class="msg-avatar user-avatar" aria-hidden="true">' + icon('person') + '</span>'
+      ? userAvatarHTML()
       : '<span class="msg-avatar assistant-avatar mark-shell" aria-hidden="true">' + markShellInner() + '</span>';
 
     const actions = isStreaming
@@ -444,13 +782,15 @@
       : '<div class="msg-actions"><button class="msg-action-btn" type="button" data-action="copy-message" aria-label="Copy message">' +
           icon('copy') + '<span>Copy</span></button></div>';
 
+    const header = roleHeaderHTML(isUser, message, model) + (!isUser && !isStreaming ? feedbackHTML(message) : '');
+
     return (
       '<article class="band ' + (isUser ? 'band-user' : 'band-assistant') + (isStreaming ? ' is-streaming' : '') + '" ' +
         'data-message-id="' + escapeHTML(message.id) + '" aria-busy="' + (isStreaming ? 'true' : 'false') + '">' +
         '<div class="band-inner">' +
           avatar +
           '<div class="msg-main">' +
-            '<header class="msg-header">' + roleHeaderHTML(isUser, message, model) + '</header>' +
+            '<header class="msg-header">' + header + '</header>' +
             '<div class="message-body markdown"' + (isStreaming ? ' aria-live="off"' : '') + '>' + body + '</div>' +
             actions +
           '</div>' +
@@ -462,6 +802,8 @@
   function emptyStateHTML() {
     const hour = new Date().getHours();
     const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+    const name = firstNameFor(account);
+    const greetingLine = name ? greeting + ', ' + escapeHTML(name) + '.' : greeting + '!';
     const cards = STARTERS.map((starter) =>
       '<button class="starter-card" type="button" data-starter="' + starter.id + '">' +
         '<span class="starter-title">' + escapeHTML(starter.title) + '</span>' +
@@ -475,7 +817,7 @@
           '<span class="emblem-mark mark-shell" aria-hidden="true">' + markShellInner() + '</span>' +
         '</div>' +
         '<h1 class="empty-title" id="empty-title">AEGIS-9</h1>' +
-        '<p class="empty-sub"><strong>' + greeting + ', Marvin.</strong> How can I help you today?</p>' +
+        '<p class="empty-sub"><strong>' + greetingLine + '</strong> How can I help you today?</p>' +
         '<div class="examples">' +
           '<h2 class="examples-title">Examples</h2>' +
           '<div class="starter-grid">' + cards + '</div>' +
@@ -498,10 +840,14 @@
   function renderComposerState() {
     const streaming = Boolean(stream);
     const hasText = els.promptInput.value.trim().length > 0;
+    const chat = activeChat();
+    const canRegenerate = !streaming && Boolean(chat) && chat.messages.some((message) => message.role === 'assistant');
     els.sendBtn.disabled = streaming || !hasText;
     els.sendBtn.setAttribute('aria-label', 'Send message');
     els.sendBtn.title = 'Send message';
     if (els.stopBtn) els.stopBtn.hidden = !streaming;
+    if (els.regenerateBtn) els.regenerateBtn.hidden = !canRegenerate;
+    if (els.stopRow) els.stopRow.hidden = !streaming && !canRegenerate;
   }
 
   function renderAll() {
@@ -707,7 +1053,7 @@
     article.setAttribute('aria-busy', 'false');
 
     const header = article.querySelector('.msg-header');
-    if (header) header.innerHTML = roleHeaderHTML(false, message, model);
+    if (header) header.innerHTML = roleHeaderHTML(false, message, model) + feedbackHTML(message);
 
     const body = article.querySelector('.message-body');
     if (body) {
@@ -767,6 +1113,83 @@
 
   /* ----------------------------------------------------------- sending + routing */
 
+  function beginReply(chat, history) {
+    const now = Date.now();
+    const assistantMessage = {
+      id: uid(),
+      role: 'assistant',
+      content: '',
+      createdAt: now,
+      model: chat.model,
+      streaming: true,
+    };
+    chat.messages.push(assistantMessage);
+    chat.updatedAt = now;
+
+    const lastUser = history.length ? history[history.length - 1].content : '';
+    const controller = new AbortController();
+    const currentStream = {
+      chatId: chat.id,
+      messageId: assistantMessage.id,
+      full: '',
+      index: 0,
+      timer: null,
+      controller,
+    };
+    stream = currentStream;
+    lastStreamPersist = Date.now();
+    autoFollow = true;
+
+    closeModelMenu();
+    persist();
+    renderTopbar();
+    renderChatList();
+    renderConversation();
+    scrollToBottom();
+    renderComposerState();
+
+    requestLiveReply(history, chat.model, controller.signal)
+      .then((reply) => {
+        if (!streamIsCurrent(currentStream, assistantMessage.id)) return;
+        currentStream.controller = null;
+        currentStream.full = reply;
+        currentStream.index = 0;
+        scheduleChunk(30);
+      })
+      .catch((error) => {
+        if (!streamIsCurrent(currentStream, assistantMessage.id)) return;
+        if (error && error.name === 'AbortError') return;
+        currentStream.controller = null;
+        if (error && error.code === 'ENDPOINT_MISSING') {
+          currentStream.full = LOCAL_REPLY_NOTE + buildResponse(lastUser, chat.model);
+          currentStream.index = 0;
+          scheduleChunk(120);
+          return;
+        }
+        failStream(currentStream, assistantMessage.id, error && error.message);
+      });
+  }
+
+  function regenerateResponse() {
+    if (stream) return;
+    const chat = activeChat();
+    if (!chat) return;
+    let lastUserIndex = -1;
+    for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
+      if (chat.messages[i].role === 'user') { lastUserIndex = i; break; }
+    }
+    if (lastUserIndex < 0) {
+      showToast('Nothing to regenerate yet');
+      return;
+    }
+    chat.messages = chat.messages.slice(0, lastUserIndex + 1);
+    const history = chatHistoryForAPI(chat);
+    if (!history.length) return;
+    autoFollow = true;
+    beginReply(chat, history);
+    showToast('Regenerating response');
+  }
+
   function sendMessage(explicitText) {
     if (stream) return;
     const input = els.promptInput;
@@ -792,69 +1215,19 @@
     const now = Date.now();
     chat.updatedAt = now;
     chat.messages.push({ id: uid(), role: 'user', content: text, createdAt: now });
-    const assistantMessage = {
-      id: uid(),
-      role: 'assistant',
-      content: '',
-      createdAt: now,
-      model: chat.model,
-      streaming: true,
-    };
-    chat.messages.push(assistantMessage);
 
     if (fromInput) {
       input.value = '';
       resetComposerHeight();
     }
 
-    const history = chatHistoryForAPI(chat);
-    const controller = new AbortController();
-    const currentStream = {
-      chatId: chat.id,
-      messageId: assistantMessage.id,
-      full: '',
-      index: 0,
-      timer: null,
-      controller,
-    };
-    stream = currentStream;
-    lastStreamPersist = Date.now();
-    autoFollow = true;
-
-    closeModelMenu();
-    persist();
-    renderTopbar();
-    renderChatList();
-    renderConversation();
-    scrollToBottom();
-    renderComposerState();
+    beginReply(chat, chatHistoryForAPI(chat));
 
     if (!fromInput) {
       if (document.activeElement === input) input.focus({ preventScroll: true });
     } else {
       input.focus({ preventScroll: true });
     }
-
-    requestLiveReply(history, chat.model, controller.signal)
-      .then((reply) => {
-        if (!streamIsCurrent(currentStream, assistantMessage.id)) return;
-        currentStream.controller = null;
-        currentStream.full = reply;
-        currentStream.index = 0;
-        scheduleChunk(30);
-      })
-      .catch((error) => {
-        if (!streamIsCurrent(currentStream, assistantMessage.id)) return;
-        if (error && error.name === 'AbortError') return;
-        currentStream.controller = null;
-        if (error && error.code === 'ENDPOINT_MISSING') {
-          currentStream.full = LOCAL_REPLY_NOTE + buildResponse(text, chat.model);
-          currentStream.index = 0;
-          scheduleChunk(120);
-          return;
-        }
-        failStream(currentStream, assistantMessage.id, error && error.message);
-      });
   }
 
   function newChat() {
@@ -987,6 +1360,7 @@
 
   function openSettings() {
     renderTopbar();
+    if (els.settingsAccount) els.settingsAccount.textContent = account ? account.email : 'Guest';
     els.settingsDialog.showModal();
   }
 
@@ -1081,14 +1455,64 @@
     }
     const copyMessage = event.target.closest('[data-action="copy-message"]');
     if (copyMessage) { copyMessageFromButton(copyMessage); return; }
+    const feedback = event.target.closest('[data-action="feedback-up"], [data-action="feedback-down"]');
+    if (feedback) {
+      const article = feedback.closest('[data-message-id]');
+      if (article) setFeedback(article.dataset.messageId, feedback.dataset.action === 'feedback-up' ? 'up' : 'down');
+      return;
+    }
     const copyCode = event.target.closest('[data-action="copy-code"]');
     if (copyCode) copyCodeFromButton(copyCode);
+  }
+
+  function updateFeedbackUI(article, message) {
+    const up = article.querySelector('[data-action="feedback-up"]');
+    const down = article.querySelector('[data-action="feedback-down"]');
+    if (up) up.setAttribute('aria-pressed', String(message.feedback === 'up'));
+    if (down) down.setAttribute('aria-pressed', String(message.feedback === 'down'));
+  }
+
+  function setFeedback(messageId, value) {
+    const chat = activeChat();
+    if (!chat) return;
+    const message = chat.messages.find((item) => item.id === messageId);
+    if (!message || message.role !== 'assistant') return;
+    const next = message.feedback === value ? null : value;
+    if (next) message.feedback = next;
+    else delete message.feedback;
+    persist();
+    const article = els.conversation.querySelector('[data-message-id="' + cssEscape(messageId) + '"]');
+    if (article) updateFeedbackUI(article, message);
+    showToast(next ? 'Thanks for the feedback' : 'Feedback removed');
   }
 
   function bindEvents() {
     els.newChatBtn.addEventListener('click', newChat);
     if (els.mobileNewChatBtn) els.mobileNewChatBtn.addEventListener('click', newChat);
     if (els.stopBtn) els.stopBtn.addEventListener('click', () => stopGeneration());
+    if (els.regenerateBtn) els.regenerateBtn.addEventListener('click', regenerateResponse);
+    if (els.accountBtn) els.accountBtn.addEventListener('click', openAccountDialog);
+    if (els.sidebarAccount) {
+      els.sidebarAccount.addEventListener('click', (event) => {
+        const actionBtn = event.target.closest('[data-account-action]');
+        if (!actionBtn) return;
+        if (actionBtn.dataset.accountAction === 'signout') signOut();
+        else openAccountDialog();
+      });
+    }
+    if (els.authClose) els.authClose.addEventListener('click', () => els.authDialog.close());
+    if (els.authBody) {
+      els.authBody.addEventListener('click', (event) => {
+        if (event.target.closest('#google-signin-btn')) { startGoogleSignIn(); return; }
+        if (event.target.closest('#signout-btn')) { signOut(); return; }
+        if (event.target.closest('#auth-done-btn')) els.authDialog.close();
+      });
+    }
+    if (els.authDialog) {
+      els.authDialog.addEventListener('submit', (event) => {
+        if (event.target && event.target.id === 'email-auth-form') handleEmailAuthSubmit(event);
+      });
+    }
     els.sidebarToggle.addEventListener('click', toggleSidebar);
     els.sidebarClose.addEventListener('click', () => {
       closeMobileSidebar();
@@ -1242,7 +1666,7 @@
     });
 
     /* click outside a modal card closes it */
-    [els.renameDialog, els.confirmDialog, els.settingsDialog].forEach((dialog) => {
+    [els.renameDialog, els.confirmDialog, els.settingsDialog, els.authDialog].filter(Boolean).forEach((dialog) => {
       dialog.addEventListener('click', (event) => {
         if (event.target === dialog) dialog.close();
       });
@@ -1255,12 +1679,14 @@
     renderModelMenu();
     applySidebarState();
     bindEvents();
+    renderAccountUI();
     renderAll();
     els.chatSearch.value = '';
     els.searchClear.hidden = true;
     resizeComposer();
     renderComposerState();
     if (activeChat()) scrollToBottom();
+    loadConfig();
   }
 
   init();

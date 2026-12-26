@@ -39,9 +39,11 @@ Each message the bot reads is sent to the model and uses tokens. Use the bot in 
 
 ## Web interface
 
-The repository includes a responsive classic dark chat interface for AEGIS-9, designed after [LegacyGPT](https://github.com/Al33xxGubby3000/LegacyGPT). It uses a dark charcoal sidebar, alternating message rows, a red user avatar, a green assistant avatar, a centered model selector, Markdown with highlighted code blocks, classic starter cards, and a "Stop generating" button. Answers come from **Qwen** through a small Cloudflare Worker. The API key stays on the server.
+The repository includes a responsive classic dark chat interface for AEGIS-9, designed after [LegacyGPT](https://github.com/Al33xxGubby3000/LegacyGPT). It uses a dark charcoal sidebar, alternating message rows, a darker background, a red AEGIS-9 mark, a centered model selector, Markdown with highlighted code blocks, classic starter cards, "Stop generating" and "Regenerate response" buttons, and Like / Dislike buttons on each assistant answer. Answers come from **Qwen** through a small Cloudflare Worker. The API key stays on the server.
 
 The page is static and has no dependencies. It stores chats and settings in the browser's localStorage (`aegis9.chat.state.v1`). When you send a message, it posts the recent conversation to `/api/chat` on the same site. The Worker in `worker.js` adds the AEGIS-9 system prompt and calls the OpenAI-compatible Qwen endpoint. The browser never sees `QWEN_API_KEY`.
+
+Users can sign up or log in with Google or with their own email. The name and picture show in the sidebar and next to their messages. Email sign-up gets a profile picture from Gravatar for that address, or a generated avatar. The profile is stored in this browser only (`aegis9.account.v1`); there is no password and no server account. Google sign-in uses Google Identity Services and needs a public OAuth client ID in `GOOGLE_CLIENT_ID`. Without it, the Google button shows a short setup note and email sign-up still works.
 
 If `/api/chat` is not available (for example on `python3 -m http.server`), the page falls back to local demo answers and marks the reply as a local demo reply.
 
@@ -54,8 +56,9 @@ If the Worker is already connected to this GitHub repository (Workers Builds):
 1. Open the Worker `aegis-9` in the Cloudflare dashboard: **Workers & Pages -> aegis-9 -> Settings -> Variables and Secrets**.
 2. Add `QWEN_API_KEY` as a **Secret**. Use the same Inferway key as the bot. This is required.
 3. Optional variables: `QWEN_BASE_URL` (default `https://api.inferway.ai/v1`), `QWEN_MODEL` (default `qwen/qwen4-35b-a3b-uncensored`), `QWEN_MAX_TOKENS` (default `1200`), and `QWEN_REASONING_EFFORT` (default `none`).
-4. Save the variables and retry the latest deployment if the dashboard asks for a new deploy. Each push to `main` runs `npx wrangler deploy` and deploys the website and `/api/chat` together.
-5. Open the Worker URL from the dashboard and send a message.
+4. Optional Google sign-in: create an OAuth 2.0 **Web application** client ID in Google Cloud Console. Add `https://aegis-9.themarvin-dev.workers.dev` (and `http://localhost:8788` for local use) to **Authorized JavaScript origins**. Then add the client ID as a plain variable `GOOGLE_CLIENT_ID` in the Worker settings. The ID is public, not a secret.
+5. Save the variables and retry the latest deployment if the dashboard asks for a new deploy. Each push to `main` runs `npx wrangler deploy` and deploys the website and `/api/chat` together.
+6. Open the Worker URL from the dashboard and send a message.
 
 To connect a new Worker: open **Workers & Pages**, select **Create application**, then **Import a repository** / **Connect to Git**, choose `TheMarvinDev/Aegis-9`, keep the default deploy command `npx wrangler deploy`, and leave the build command empty. Then add `QWEN_API_KEY` as a Secret before testing chat.
 
@@ -93,11 +96,11 @@ Web files:
 - `styles.css` — classic dark LegacyGPT-style theme, layout and responsive rules.
 - `markdown.js` — safe Markdown renderer and syntax highlighter.
 - `responses.js` — starter cards and local fallback answers for Core and Redline.
-- `app.js` — state, localStorage, chat list, Qwen request, streaming, copy and dialogs.
-- `worker.js` — Cloudflare Worker entry point that serves `/api/chat`, keeps `QWEN_API_KEY` on the server, and calls Qwen.
+- `app.js` — state, localStorage, chat list, Qwen request, streaming, regenerate, feedback, account sign-up, copy and dialogs.
+- `worker.js` — Cloudflare Worker entry point that serves `/api/chat` and `/api/config`, keeps `QWEN_API_KEY` on the server, and calls Qwen.
 - `wrangler.jsonc` — Cloudflare Worker and static asset settings.
 - `.assetsignore` — files kept out of the public static website upload.
-- `assets/aegis-mark.svg` — white AEGIS-9 mark used on the green avatar and emblem. Each mark also has an inline SVG fallback.
+- `assets/aegis-mark.svg` — red AEGIS-9 mark used on the assistant avatar and emblem. Each mark also has an inline SVG fallback.
 
 ## Setup
 
@@ -185,10 +188,10 @@ styles.css          Web interface theme and layout
 markdown.js         Web Markdown renderer and syntax highlighter
 responses.js        Web starter cards and local fallback answers
 app.js              Web state, storage, Qwen request, streaming and interactions
-worker.js           Cloudflare Worker entry point and /api/chat route (keeps QWEN_API_KEY server-side)
+worker.js           Cloudflare Worker entry point, /api/chat and /api/config routes (keeps QWEN_API_KEY server-side)
 wrangler.jsonc      Workers Builds and static assets configuration
 .assetsignore       Files kept out of the public static asset upload
-assets/aegis-mark.svg  White AEGIS-9 mark for the web interface
+assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
 ```
 
 Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py` to syntax-check the source files.
