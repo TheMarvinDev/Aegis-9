@@ -80,7 +80,9 @@ class SandboxResult:
 # the working folder as base64 lines with a random token. The sandbox returns
 # at most 100,000 characters of stdout, so the text is capped and files are
 # limited to 63 KiB in total (about 86,000 base64 characters) after gzip
-# compression when needed.
+# compression when needed. For bigger files the wrapper tries gzip on the raw
+# bytes, on XOR-filtered bytes and on delta-filtered bytes, and sends the
+# smallest result.
 _PYTHON_HARNESS = r'''
 import base64, contextlib, gzip, io, os, sys, traceback, types
 
@@ -167,23 +169,40 @@ for _aegis_rel in sorted(_aegis_new):
             _aegis_data = _aegis_handle.read()
     except OSError:
         continue
-    _aegis_packed = False
+    _aegis_prefix = "__AEGIS_FILE_"
     if _aegis_total + len(_aegis_data) > _AEGIS_MAX_BYTES:
-        _aegis_data = gzip.compress(_aegis_data, compresslevel=9)
-        _aegis_packed = True
-        if _aegis_total + len(_aegis_data) > _AEGIS_MAX_BYTES:
+        _aegis_best = None
+        _aegis_best_kind = ""
+        _aegis_xor = bytearray(len(_aegis_data))
+        _aegis_delta = bytearray(len(_aegis_data))
+        _aegis_prev = 0
+        for _aegis_index, _aegis_byte in enumerate(_aegis_data):
+            _aegis_xor[_aegis_index] = _aegis_byte ^ _aegis_prev
+            _aegis_delta[_aegis_index] = (_aegis_byte - _aegis_prev) & 255
+            _aegis_prev = _aegis_byte
+        for _aegis_kind, _aegis_candidate in (
+            ("__AEGIS_GZIP_", _aegis_data),
+            ("__AEGIS_XOR_", bytes(_aegis_xor)),
+            ("__AEGIS_DELTA_", bytes(_aegis_delta)),
+        ):
+            _aegis_gz = gzip.compress(_aegis_candidate, compresslevel=9)
+            if _aegis_best is None or len(_aegis_gz) < len(_aegis_best):
+                _aegis_best = _aegis_gz
+                _aegis_best_kind = _aegis_kind
+        if _aegis_best is None or _aegis_total + len(_aegis_best) > _AEGIS_MAX_BYTES:
             if len(_aegis_notes) < 5:
                 _aegis_notes.append(
                     "[" + _aegis_rel + " was not attached: files are too large]"
                 )
             continue
+        _aegis_data = _aegis_best
+        _aegis_prefix = _aegis_best_kind
     _aegis_total += len(_aegis_data)
     _aegis_count += 1
     _aegis_name = base64.urlsafe_b64encode(
         _aegis_rel.encode("utf-8")
     ).decode("ascii")
     _aegis_b64 = base64.b64encode(_aegis_data).decode("ascii")
-    _aegis_prefix = "__AEGIS_GZIP_" if _aegis_packed else "__AEGIS_FILE_"
     _aegis_markers.append(
         _aegis_prefix + _AEGIS_TOKEN + "__ " + _aegis_name + " " + _aegis_b64
     )
@@ -222,20 +241,47 @@ def _unpack(data: bytes) -> bytes | None:
     return out
 
 
+def _unfilter(data: bytes, mode: str) -> bytes:
+    """Undo the XOR or delta filter used before gzip."""
+    if mode == "xor":
+        out = bytearray(len(data))
+        prev = 0
+        for index, byte in enumerate(data):
+            prev ^= byte
+            out[index] = prev
+        return bytes(out)
+    if mode == "delta":
+        out = bytearray(len(data))
+        prev = 0
+        for index, byte in enumerate(data):
+            prev = (prev + byte) & 255
+            out[index] = prev
+        return bytes(out)
+    return data
+
+
 def _extract_files(stdout: str, token: str) -> tuple[str, list[SandboxFile]]:
     file_marker = "__AEGIS_FILE_" + token + "__ "
-    gzip_marker = "__AEGIS_GZIP_" + token + "__ "
+    packed_markers = (
+        ("__AEGIS_GZIP_" + token + "__ ", "gzip"),
+        ("__AEGIS_XOR_" + token + "__ ", "xor"),
+        ("__AEGIS_DELTA_" + token + "__ ", "delta"),
+    )
     kept: list[str] = []
     files: list[SandboxFile] = []
     for line in stdout.split("\n"):
         line = line.rstrip("\r")
+        marker = None
+        mode = "raw"
         if line.startswith(file_marker):
             marker = file_marker
-            packed = False
-        elif line.startswith(gzip_marker):
-            marker = gzip_marker
-            packed = True
         else:
+            for candidate_marker, candidate_mode in packed_markers:
+                if line.startswith(candidate_marker):
+                    marker = candidate_marker
+                    mode = candidate_mode
+                    break
+        if marker is None:
             kept.append(line)
             continue
         parts = line[len(marker):].split(" ", 1)
@@ -248,13 +294,14 @@ def _extract_files(stdout: str, token: str) -> tuple[str, list[SandboxFile]]:
             continue
         if not name:
             continue
-        if packed:
+        if mode != "raw":
             content = _unpack(raw)
             if content is None:
                 kept.append(
                     "[" + name + " was not attached: files are too large]"
                 )
                 continue
+            content = _unfilter(content, mode)
         else:
             content = raw
         files.append(SandboxFile(filename=name, content=content))

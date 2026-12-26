@@ -36,6 +36,21 @@ function __aegis_scan() {
 }
 const __aegis_before = new Set(__aegis_scan());
 let __aegis_done = false;
+function __aegisXor(data) {
+  const out = Buffer.alloc(data.length);
+  let prev = 0;
+  for (let i = 0; i < data.length; i++) { out[i] = data[i] ^ prev; prev = data[i]; }
+  return out;
+}
+function __aegisDelta(data) {
+  const out = Buffer.alloc(data.length);
+  let prev = 0;
+  for (let i = 0; i < data.length; i++) { out[i] = (data[i] - prev) & 255; prev = data[i]; }
+  return out;
+}
+function __aegisPack(data) {
+  try { return __aegis_zlib.gzipSync(data, { level: 9 }); } catch (e) { return null; }
+}
 function __aegis_dump() {
   if (__aegis_done) return;
   __aegis_done = true;
@@ -54,20 +69,25 @@ function __aegis_dump() {
       continue;
     }
     let wire = data;
-    let packed = false;
+    let prefix = "__AEGIS_FILE_";
     if (total + wire.length > 64512) {
-      packed = true;
-      let gz = null;
-      try { gz = __aegis_zlib.gzipSync(data, { level: 9 }); } catch (e) { gz = null; }
-      if (!gz || total + gz.length > 64512) {
+      let best = null;
+      let bestPrefix = "";
+      const candidates = [["__AEGIS_GZIP_", data], ["__AEGIS_XOR_", __aegisXor(data)], ["__AEGIS_DELTA_", __aegisDelta(data)]];
+      for (const [candidatePrefix, candidateData] of candidates) {
+        const gz = __aegisPack(candidateData);
+        if (gz && (best === null || gz.length < best.length)) { best = gz; bestPrefix = candidatePrefix; }
+      }
+      if (best === null || total + best.length > 64512) {
         if (notes < 5) { lines.push("[" + rel + " was not attached: files are too large]"); notes++; }
         continue;
       }
-      wire = gz;
+      wire = best;
+      prefix = bestPrefix;
     }
     total += wire.length;
     count++;
-    lines.push((packed ? "__AEGIS_GZIP_" : "__AEGIS_FILE_") + __aegis_token + "__ " + Buffer.from(rel, "utf8").toString("base64") + " " + wire.toString("base64"));
+    lines.push(prefix + __aegis_token + "__ " + Buffer.from(rel, "utf8").toString("base64") + " " + wire.toString("base64"));
   }
   if (lines.length) {
     process.stdout.write("\n" + lines.join("\n") + "\n");
@@ -124,6 +144,33 @@ module Aegis9Files
     end
     out.sort
   end
+  def self.xor(data)
+    out = "\x00".b * data.bytesize
+    prev = 0
+    i = 0
+    data.each_byte do |b|
+      out.setbyte(i, b ^ prev)
+      prev = b
+      i += 1
+    end
+    out
+  end
+  def self.delta(data)
+    out = "\x00".b * data.bytesize
+    prev = 0
+    i = 0
+    data.each_byte do |b|
+      out.setbyte(i, (b - prev) & 255)
+      prev = b
+      i += 1
+    end
+    out
+  end
+  def self.gzip(data)
+    Zlib.gzip(data, level: Zlib::BEST_COMPRESSION)
+  rescue StandardError
+    nil
+  end
   def self.dump
     return if @dumped
     @dumped = true
@@ -154,25 +201,30 @@ module Aegis9Files
         next
       end
       wire = data
-      packed = false
+      prefix = "__AEGIS_FILE_"
       if total + wire.bytesize > 64512
-        packed = true
-        begin
-          wire = Zlib.gzip(data, level: Zlib::BEST_COMPRESSION)
-        rescue StandardError
-          wire = nil
+        best = nil
+        best_prefix = ""
+        [["__AEGIS_GZIP_", data], ["__AEGIS_XOR_", Aegis9Files.xor(data)], ["__AEGIS_DELTA_", Aegis9Files.delta(data)]].each do |cand_prefix, cand_data|
+          gz = Aegis9Files.gzip(cand_data)
+          if gz && (best.nil? || gz.bytesize < best.bytesize)
+            best = gz
+            best_prefix = cand_prefix
+          end
         end
-        if wire.nil? || total + wire.bytesize > 64512
+        if best.nil? || total + best.bytesize > 64512
           if notes < 5
             lines << "[" + rel + " was not attached: files are too large]"
             notes += 1
           end
           next
         end
+        wire = best
+        prefix = best_prefix
       end
       total += wire.bytesize
       count += 1
-      lines << (packed ? "__AEGIS_GZIP_" : "__AEGIS_FILE_") + "__AEGIS_TOKEN__" + "__ " + Base64.strict_encode64(rel.encode("UTF-8")) + " " + Base64.strict_encode64(wire)
+      lines << prefix + "__AEGIS_TOKEN__" + "__ " + Base64.strict_encode64(rel.encode("UTF-8")) + " " + Base64.strict_encode64(wire)
     end
     unless lines.empty?
       $stdout.write("\n" + lines.join("\n") + "\n")
@@ -227,6 +279,39 @@ BEGIN {
         return undef unless defined $out && length($out) > 0;
         return $out;
     };
+    our $__aegis_tmp_seq = 0;
+    our $__aegis_gzip_data = sub {
+        my ($data) = @_;
+        my $tmp = "/tmp/__aegis_gz_" . $$ . "_" . (++$__aegis_tmp_seq);
+        open(my $fh, ">:raw", $tmp) or return undef;
+        print $fh $data;
+        close($fh);
+        my $out = $__aegis_gzip_file->($tmp);
+        unlink $tmp;
+        return $out;
+    };
+    our $__aegis_xor = sub {
+        my ($data) = @_;
+        my @bytes = unpack("C*", $data);
+        my @out;
+        my $prev = 0;
+        for my $v (@bytes) {
+            push @out, $v ^ $prev;
+            $prev = $v;
+        }
+        return pack("C*", @out);
+    };
+    our $__aegis_delta = sub {
+        my ($data) = @_;
+        my @bytes = unpack("C*", $data);
+        my @out;
+        my $prev = 0;
+        for my $v (@bytes) {
+            push @out, ($v - $prev) & 255;
+            $prev = $v;
+        }
+        return pack("C*", @out);
+    };
     our $__aegis_scan = sub {
         my @out;
         my $prefix = $__aegis_base;
@@ -254,7 +339,7 @@ BEGIN {
     @__aegis_before = @{ $__aegis_scan->() };
 }
 END {
-    our ($__aegis_base, $__aegis_dumped, $__aegis_scan, $__aegis_b64, $__aegis_gzip_file);
+    our ($__aegis_base, $__aegis_dumped, $__aegis_scan, $__aegis_b64, $__aegis_gzip_file, $__aegis_gzip_data, $__aegis_xor, $__aegis_delta);
     our @__aegis_before;
     if (!$__aegis_dumped) {
         $__aegis_dumped = 1;
@@ -276,25 +361,40 @@ END {
                 if ($notes < 5) { push @lines, "[" . $rel . " was not attached: files are too large]"; $notes++; }
                 next;
             }
-            my $wire;
-            my $packed = 0;
-            if ($total + $size > 64512) {
-                $packed = 1;
-                $wire = $__aegis_gzip_file->($path);
-                if (!defined $wire || $total + length($wire) > 64512) {
+            my $raw;
+            {
+                open(my $fh, "<:raw", $path) or next;
+                local $/;
+                $raw = <$fh>;
+                close($fh);
+                $raw = "" unless defined $raw;
+            }
+            my $wire = $raw;
+            my $prefix = "__AEGIS_FILE_";
+            if ($total + length($wire) > 64512) {
+                my $best;
+                my $best_prefix = "";
+                for my $cand (
+                    ["__AEGIS_GZIP_", $raw],
+                    ["__AEGIS_XOR_", $__aegis_xor->($raw)],
+                    ["__AEGIS_DELTA_", $__aegis_delta->($raw)],
+                ) {
+                    my $gz = $__aegis_gzip_data->($cand->[1]);
+                    if (defined $gz && (!defined $best || length($gz) < length($best))) {
+                        $best = $gz;
+                        $best_prefix = $cand->[0];
+                    }
+                }
+                if (!defined $best || $total + length($best) > 64512) {
                     if ($notes < 5) { push @lines, "[" . $rel . " was not attached: files are too large]"; $notes++; }
                     next;
                 }
-            } else {
-                open(my $fh, "<:raw", $path) or next;
-                local $/;
-                $wire = <$fh>;
-                close($fh);
-                $wire = "" unless defined $wire;
+                $wire = $best;
+                $prefix = $best_prefix;
             }
             $total += length($wire);
             $count++;
-            push @lines, ($packed ? "__AEGIS_GZIP_" : "__AEGIS_FILE_") . "__AEGIS_TOKEN__" . "__ " . $__aegis_b64->($rel) . " " . $__aegis_b64->($wire);
+            push @lines, $prefix . "__AEGIS_TOKEN__" . "__ " . $__aegis_b64->($rel) . " " . $__aegis_b64->($wire);
         }
         if (@lines) {
             print STDOUT "\n", join("\n", @lines), "\n";
@@ -334,6 +434,28 @@ class Aegis9Files {
         sort($out, SORT_STRING);
         return $out;
     }
+    private static function xorData($data) {
+        $n = strlen($data);
+        $out = str_repeat("\0", $n);
+        $prev = 0;
+        for ($i = 0; $i < $n; $i++) {
+            $v = ord($data[$i]);
+            $out[$i] = chr($v ^ $prev);
+            $prev = $v;
+        }
+        return $out;
+    }
+    private static function deltaData($data) {
+        $n = strlen($data);
+        $out = str_repeat("\0", $n);
+        $prev = 0;
+        for ($i = 0; $i < $n; $i++) {
+            $v = ord($data[$i]);
+            $out[$i] = chr(($v - $prev) & 255);
+            $prev = $v;
+        }
+        return $out;
+    }
     public static function start() {
         self::$base = getcwd();
         self::$before = self::scan(self::$base);
@@ -363,19 +485,31 @@ class Aegis9Files {
             $data = @file_get_contents($path);
             if ($data === false) continue;
             $wire = $data;
-            $packed = false;
+            $prefix = '__AEGIS_FILE_';
             if ($total + strlen($wire) > 64512) {
-                $packed = true;
-                $gz = @gzencode($data, 9);
-                if ($gz === false || $total + strlen($gz) > 64512) {
+                $best = null;
+                $bestPrefix = '';
+                $cands = array(
+                    '__AEGIS_GZIP_' => $data,
+                    '__AEGIS_XOR_' => self::xorData($data),
+                    '__AEGIS_DELTA_' => self::deltaData($data),
+                );
+                foreach ($cands as $candPrefix => $candData) {
+                    $gz = @gzencode($candData, 9);
+                    if ($gz !== false && ($best === null || strlen($gz) < strlen($best))) {
+                        $best = $gz;
+                        $bestPrefix = $candPrefix;
+                    }
+                }
+                if ($best === null || $total + strlen($best) > 64512) {
                     if ($notes < 5) { $lines[] = '[' . $rel . ' was not attached: files are too large]'; $notes++; }
                     continue;
                 }
-                $wire = $gz;
+                $wire = $best;
+                $prefix = $bestPrefix;
             }
             $total += strlen($wire);
             $count++;
-            $prefix = $packed ? '__AEGIS_GZIP_' : '__AEGIS_FILE_';
             $lines[] = $prefix . '__AEGIS_TOKEN__' . '__ ' . base64_encode($rel) . ' ' . base64_encode($wire);
         }
         if (count($lines) > 0) {
@@ -435,6 +569,20 @@ local({
     }
     out
   }
+  __aegis_xor <- function(bytes) {
+    n <- length(bytes)
+    if (n == 0L) return(bytes)
+    b <- as.integer(bytes)
+    p <- c(0L, b[-n])
+    as.raw(bitwXor(b, p))
+  }
+  __aegis_delta <- function(bytes) {
+    n <- length(bytes)
+    if (n == 0L) return(bytes)
+    b <- as.integer(bytes)
+    p <- c(0L, b[-n])
+    as.raw((b - p) %% 256L)
+  }
   __aegis_before <- __aegis_scan(__aegis_base)
   __aegis_status <- 0L
   tryCatch(
@@ -472,22 +620,35 @@ local({
     }
     __aegis_data <- readBin(full, what = "raw", n = size)
     __aegis_wire <- __aegis_data
-    __aegis_packed <- FALSE
+    __aegis_prefix <- "__AEGIS_FILE_"
     if (__aegis_total + length(__aegis_wire) > 64512) {
-      __aegis_wire <- tryCatch(memCompress(__aegis_data, type = "gzip"), error = function(e) NULL)
-      __aegis_packed <- TRUE
-      if (is.null(__aegis_wire) || __aegis_total + length(__aegis_wire) > 64512) {
+      __aegis_best <- NULL
+      __aegis_best_prefix <- ""
+      __aegis_candidates <- list(
+        list("__AEGIS_GZIP_", __aegis_data),
+        list("__AEGIS_XOR_", __aegis_xor(__aegis_data)),
+        list("__AEGIS_DELTA_", __aegis_delta(__aegis_data))
+      )
+      for (__aegis_cand in __aegis_candidates) {
+        __aegis_gz <- tryCatch(memCompress(__aegis_cand[[2]], type = "gzip"), error = function(e) NULL)
+        if (!is.null(__aegis_gz) && (is.null(__aegis_best) || length(__aegis_gz) < length(__aegis_best))) {
+          __aegis_best <- __aegis_gz
+          __aegis_best_prefix <- __aegis_cand[[1]]
+        }
+      }
+      if (is.null(__aegis_best) || __aegis_total + length(__aegis_best) > 64512) {
         if (__aegis_notes < 5L) {
           __aegis_lines <- c(__aegis_lines, paste0("[", rel, " was not attached: files are too large]"))
           __aegis_notes <- __aegis_notes + 1L
         }
         next
       }
+      __aegis_wire <- __aegis_best
+      __aegis_prefix <- __aegis_best_prefix
     }
     __aegis_total <- __aegis_total + length(__aegis_wire)
     __aegis_count <- __aegis_count + 1L
     __aegis_name <- __aegis_b64(charToRaw(enc2utf8(rel)))
-    __aegis_prefix <- if (__aegis_packed) "__AEGIS_GZIP_" else "__AEGIS_FILE_"
     __aegis_lines <- c(__aegis_lines, paste0(__aegis_prefix, "__AEGIS_TOKEN__", "__ ", __aegis_name, " ", __aegis_b64(__aegis_wire)))
   }
   if (length(__aegis_lines) > 0L) {
@@ -541,6 +702,26 @@ static byte[] __aegis_gz(byte[] __data) {
         return null;
     }
 }
+static byte[] __aegis_xor(byte[] __data) {
+    byte[] __out = new byte[__data.length];
+    int __prev = 0;
+    for (int __i = 0; __i < __data.length; __i++) {
+        int __v = __data[__i] & 255;
+        __out[__i] = (byte) (__v ^ __prev);
+        __prev = __v;
+    }
+    return __out;
+}
+static byte[] __aegis_delta(byte[] __data) {
+    byte[] __out = new byte[__data.length];
+    int __prev = 0;
+    for (int __i = 0; __i < __data.length; __i++) {
+        int __v = __data[__i] & 255;
+        __out[__i] = (byte) ((__v - __prev) & 255);
+        __prev = __v;
+    }
+    return __out;
+}
 static void __aegis_dump(java.util.List<String> __before) {
     java.nio.file.Path __b = java.nio.file.Paths.get(".").toAbsolutePath().normalize();
     java.util.List<String> __lines = new java.util.ArrayList<>();
@@ -564,18 +745,24 @@ static void __aegis_dump(java.util.List<String> __before) {
         try {
             byte[] __data = java.nio.file.Files.readAllBytes(__p);
             byte[] __wire = __data;
-            boolean __packed = false;
+            String __prefix = "__AEGIS_FILE_";
             if (__total + __wire.length > 64512) {
-                __packed = true;
-                __wire = __aegis_gz(__data);
-                if (__wire == null || __total + __wire.length > 64512) {
+                byte[][] __cands = { __aegis_gz(__data), __aegis_gz(__aegis_xor(__data)), __aegis_gz(__aegis_delta(__data)) };
+                String[] __kinds = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
+                int __best = -1;
+                for (int __ci = 0; __ci < __cands.length; __ci++) {
+                    if (__cands[__ci] != null && (__best < 0 || __cands[__ci].length < __cands[__best].length)) __best = __ci;
+                }
+                if (__best < 0 || __total + __cands[__best].length > 64512) {
                     if (__notes < 5) { __lines.add("[" + __rel + " was not attached: files are too large]"); __notes++; }
                     continue;
                 }
+                __wire = __cands[__best];
+                __prefix = __kinds[__best];
             }
             __total += __wire.length;
             __count++;
-            __lines.add((__packed ? "__AEGIS_GZIP_" : "__AEGIS_FILE_") + "__AEGIS_TOKEN__" + "__ " + __enc.encodeToString(__rel.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + " " + __enc.encodeToString(__wire));
+            __lines.add(__prefix + "__AEGIS_TOKEN__" + "__ " + __enc.encodeToString(__rel.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + " " + __enc.encodeToString(__wire));
         } catch (Exception __e) { }
     }
     if (!__lines.isEmpty()) {
@@ -652,6 +839,26 @@ static byte[] __AegisGzip(byte[] __aegisData) {
         return null;
     }
 }
+static byte[] __AegisXor(byte[] __aegisData) {
+    var __aegisOut = new byte[__aegisData.Length];
+    int __aegisPrev = 0;
+    for (int __aegisI = 0; __aegisI < __aegisData.Length; __aegisI++) {
+        int __aegisV = __aegisData[__aegisI];
+        __aegisOut[__aegisI] = (byte)(__aegisV ^ __aegisPrev);
+        __aegisPrev = __aegisV;
+    }
+    return __aegisOut;
+}
+static byte[] __AegisDelta(byte[] __aegisData) {
+    var __aegisOut = new byte[__aegisData.Length];
+    int __aegisPrev = 0;
+    for (int __aegisI = 0; __aegisI < __aegisData.Length; __aegisI++) {
+        int __aegisV = __aegisData[__aegisI];
+        __aegisOut[__aegisI] = (byte)((__aegisV - __aegisPrev) & 255);
+        __aegisPrev = __aegisV;
+    }
+    return __aegisOut;
+}
 static void __AegisDump(System.Collections.Generic.List<string> __aegisBefore) {
     var __aegisBase = System.IO.Directory.GetCurrentDirectory();
     var __aegisLines = new System.Collections.Generic.List<string>();
@@ -674,20 +881,26 @@ static void __AegisDump(System.Collections.Generic.List<string> __aegisBefore) {
         byte[] __aegisData;
         try { __aegisData = System.IO.File.ReadAllBytes(__aegisPath); } catch (System.Exception) { continue; }
         byte[] __aegisWire = __aegisData;
-        bool __aegisPacked = false;
+        string __aegisPrefix = "__AEGIS_FILE_";
         if (__aegisTotal + __aegisWire.Length > 64512) {
-            __aegisPacked = true;
-            __aegisWire = __AegisGzip(__aegisData);
-            if (__aegisWire == null || __aegisTotal + __aegisWire.Length > 64512) {
+            byte[][] __aegisCands = { __AegisGzip(__aegisData), __AegisGzip(__AegisXor(__aegisData)), __AegisGzip(__AegisDelta(__aegisData)) };
+            string[] __aegisKinds = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
+            int __aegisBest = -1;
+            for (int __aegisCi = 0; __aegisCi < __aegisCands.Length; __aegisCi++) {
+                if (__aegisCands[__aegisCi] != null && (__aegisBest < 0 || __aegisCands[__aegisCi].Length < __aegisCands[__aegisBest].Length)) __aegisBest = __aegisCi;
+            }
+            if (__aegisBest < 0 || __aegisTotal + __aegisCands[__aegisBest].Length > 64512) {
                 if (__aegisNotes < 5) { __aegisLines.Add("[" + __aegisRel + " was not attached: files are too large]"); __aegisNotes++; }
                 continue;
             }
+            __aegisWire = __aegisCands[__aegisBest];
+            __aegisPrefix = __aegisKinds[__aegisBest];
         }
         __aegisTotal += __aegisWire.Length;
         __aegisCount++;
         var __aegisName = System.Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(__aegisRel));
         var __aegisContent = System.Convert.ToBase64String(__aegisWire);
-        __aegisLines.Add((__aegisPacked ? "__AEGIS_GZIP_" : "__AEGIS_FILE_") + "__AEGIS_TOKEN__" + "__ " + __aegisName + " " + __aegisContent);
+        __aegisLines.Add(__aegisPrefix + "__AEGIS_TOKEN__" + "__ " + __aegisName + " " + __aegisContent);
     }
     if (__aegisLines.Count > 0) {
         System.Console.Out.Write("\n" + string.Join("\n", __aegisLines) + "\n");
@@ -776,6 +989,26 @@ func __aegisGz(__aegisData []byte) []byte {
 	return __aegisBuf.Bytes()
 }
 
+func __aegisXor(__aegisData []byte) []byte {
+	__aegisOut := make([]byte, len(__aegisData))
+	var __aegisPrev byte
+	for __aegisI, __aegisV := range __aegisData {
+		__aegisOut[__aegisI] = __aegisV ^ __aegisPrev
+		__aegisPrev = __aegisV
+	}
+	return __aegisOut
+}
+
+func __aegisDelta(__aegisData []byte) []byte {
+	__aegisOut := make([]byte, len(__aegisData))
+	var __aegisPrev byte
+	for __aegisI, __aegisV := range __aegisData {
+		__aegisOut[__aegisI] = __aegisV - __aegisPrev
+		__aegisPrev = __aegisV
+	}
+	return __aegisOut
+}
+
 func __aegisDump(__aegisBefore map[string]bool) {
 	__aegisLines := []string{}
 	__aegisCount := 0
@@ -819,24 +1052,31 @@ func __aegisDump(__aegisBefore map[string]bool) {
 			continue
 		}
 		__aegisWire := __aegisData
-		__aegisPacked := false
+		__aegisPrefix := "__AEGIS_FILE_"
 		if __aegisTotal+len(__aegisWire) > 64512 {
-			__aegisPacked = true
-			__aegisWire = __aegisGz(__aegisData)
-			if __aegisWire == nil || __aegisTotal+len(__aegisWire) > 64512 {
+			__aegisKinds := []string{"__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_"}
+			__aegisInputs := [][]byte{__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData)}
+			var __aegisBest []byte
+			__aegisBestKind := ""
+			for __aegisI := 0; __aegisI < len(__aegisKinds); __aegisI++ {
+				__aegisGzData := __aegisGz(__aegisInputs[__aegisI])
+				if __aegisGzData != nil && (__aegisBest == nil || len(__aegisGzData) < len(__aegisBest)) {
+					__aegisBest = __aegisGzData
+					__aegisBestKind = __aegisKinds[__aegisI]
+				}
+			}
+			if __aegisBest == nil || __aegisTotal+len(__aegisBest) > 64512 {
 				if __aegisNotes < 5 {
 					__aegisLines = append(__aegisLines, "["+__aegisRel+" was not attached: files are too large]")
 					__aegisNotes++
 				}
 				continue
 			}
+			__aegisWire = __aegisBest
+			__aegisPrefix = __aegisBestKind
 		}
 		__aegisTotal += len(__aegisWire)
 		__aegisCount++
-		__aegisPrefix := "__AEGIS_FILE_"
-		if __aegisPacked {
-			__aegisPrefix = "__AEGIS_GZIP_"
-		}
 		__aegisLines = append(__aegisLines, __aegisPrefix+"__AEGIS_TOKEN__"+"__ "+__aegis_base64.StdEncoding.EncodeToString([]byte(__aegisRel))+" "+__aegis_base64.StdEncoding.EncodeToString(__aegisWire))
 	}
 	if len(__aegisLines) > 0 {
@@ -914,17 +1154,49 @@ fn __aegis_scan(__aegis_base: &std::path::Path) -> Vec<String> {
     __aegis_out
 }
 
-fn __aegis_gzip(__aegis_path: &std::path::Path) -> Option<Vec<u8>> {
+fn __aegis_gzip(__aegis_data: &[u8]) -> Option<Vec<u8>> {
+    static __AEGIS_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let __aegis_seq = __AEGIS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let __aegis_path = std::env::temp_dir().join(format!(
+        "__aegis_{}_{}.bin",
+        std::process::id(),
+        __aegis_seq
+    ));
+    if std::fs::write(&__aegis_path, __aegis_data).is_err() {
+        return None;
+    }
     let __aegis_out = std::process::Command::new("/usr/bin/gzip")
         .arg("-9")
         .arg("-c")
-        .arg(__aegis_path)
+        .arg(&__aegis_path)
         .output()
-        .ok()?;
+        .ok();
+    let _ = std::fs::remove_file(&__aegis_path);
+    let __aegis_out = __aegis_out?;
     if !__aegis_out.status.success() || __aegis_out.stdout.is_empty() {
         return None;
     }
     Some(__aegis_out.stdout)
+}
+
+fn __aegis_xor(__aegis_data: &[u8]) -> Vec<u8> {
+    let mut __aegis_out = Vec::with_capacity(__aegis_data.len());
+    let mut __aegis_prev: u8 = 0;
+    for &__aegis_v in __aegis_data {
+        __aegis_out.push(__aegis_v ^ __aegis_prev);
+        __aegis_prev = __aegis_v;
+    }
+    __aegis_out
+}
+
+fn __aegis_delta(__aegis_data: &[u8]) -> Vec<u8> {
+    let mut __aegis_out = Vec::with_capacity(__aegis_data.len());
+    let mut __aegis_prev: u8 = 0;
+    for &__aegis_v in __aegis_data {
+        __aegis_out.push(__aegis_v.wrapping_sub(__aegis_prev));
+        __aegis_prev = __aegis_v;
+    }
+    __aegis_out
 }
 
 fn __aegis_dump(__aegis_before: &[String]) {
@@ -960,13 +1232,25 @@ fn __aegis_dump(__aegis_before: &[String]) {
             Ok(__aegis_data) => __aegis_data,
             Err(_) => continue,
         };
-        let mut __aegis_wire = __aegis_data;
-        let mut __aegis_packed = false;
+        let mut __aegis_wire = __aegis_data.clone();
+        let mut __aegis_prefix = "__AEGIS_FILE_";
         if __aegis_total + __aegis_wire.len() as u64 > 64512 {
-            __aegis_packed = true;
-            match __aegis_gzip(&__aegis_path) {
+            let __aegis_kinds = ["__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_"];
+            let __aegis_inputs = [__aegis_data.clone(), __aegis_xor(&__aegis_data), __aegis_delta(&__aegis_data)];
+            let mut __aegis_best: Option<Vec<u8>> = None;
+            let mut __aegis_best_kind = "";
+            for __aegis_i in 0..__aegis_kinds.len() {
+                if let Some(__aegis_gz) = __aegis_gzip(&__aegis_inputs[__aegis_i]) {
+                    if __aegis_best.as_ref().map_or(true, |__aegis_b| __aegis_gz.len() < __aegis_b.len()) {
+                        __aegis_best = Some(__aegis_gz);
+                        __aegis_best_kind = __aegis_kinds[__aegis_i];
+                    }
+                }
+            }
+            match __aegis_best {
                 Some(__aegis_gz) if __aegis_total + __aegis_gz.len() as u64 <= 64512 => {
                     __aegis_wire = __aegis_gz;
+                    __aegis_prefix = __aegis_best_kind;
                 }
                 _ => {
                     if __aegis_notes < 5 {
@@ -981,7 +1265,6 @@ fn __aegis_dump(__aegis_before: &[String]) {
         __aegis_count += 1;
         let __aegis_name = __aegis_b64(__aegis_rel.as_bytes());
         let __aegis_content = __aegis_b64(&__aegis_wire);
-        let __aegis_prefix = if __aegis_packed { "__AEGIS_GZIP_" } else { "__AEGIS_FILE_" };
         __aegis_lines.push(format!("{}{}__ {} {}", __aegis_prefix, "__AEGIS_TOKEN__", __aegis_name, __aegis_content));
     }
     if !__aegis_lines.is_empty() {
@@ -1064,6 +1347,26 @@ fun main(__aegisArgs: Array<String>) {
             null
         }
     }
+    fun __aegisXor(__aegisBytes: ByteArray): ByteArray {
+        val __aegisOut = ByteArray(__aegisBytes.size)
+        var __aegisPrev = 0
+        for (__aegisI in __aegisBytes.indices) {
+            val __aegisV = __aegisBytes[__aegisI].toInt() and 255
+            __aegisOut[__aegisI] = (__aegisV xor __aegisPrev).toByte()
+            __aegisPrev = __aegisV
+        }
+        return __aegisOut
+    }
+    fun __aegisDelta(__aegisBytes: ByteArray): ByteArray {
+        val __aegisOut = ByteArray(__aegisBytes.size)
+        var __aegisPrev = 0
+        for (__aegisI in __aegisBytes.indices) {
+            val __aegisV = __aegisBytes[__aegisI].toInt() and 255
+            __aegisOut[__aegisI] = ((__aegisV - __aegisPrev) and 255).toByte()
+            __aegisPrev = __aegisV
+        }
+        return __aegisOut
+    }
     for (__aegisRel in __aegisScan()) {
         if (__aegisBefore.contains(__aegisRel)) continue
         val __aegisFile = java.io.File(__aegisBase, __aegisRel)
@@ -1084,22 +1387,33 @@ fun main(__aegisArgs: Array<String>) {
             continue
         }
         var __aegisWire = __aegisData
-        var __aegisPacked = false
+        var __aegisPrefix = "__AEGIS_FILE_"
         if (__aegisTotal + __aegisWire.size.toLong() > 64512L) {
-            __aegisPacked = true
-            val __aegisGz = __aegisGzip(__aegisData)
-            if (__aegisGz == null || __aegisTotal + __aegisGz.size.toLong() > 64512L) {
+            val __aegisKinds = listOf("__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_")
+            val __aegisInputs = listOf(__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData))
+            var __aegisBestGz: ByteArray? = null
+            var __aegisBestPrefix = ""
+            for (__aegisIndex in __aegisKinds.indices) {
+                val __aegisGz = __aegisGzip(__aegisInputs[__aegisIndex])
+                if (__aegisGz != null && (__aegisBestGz == null || __aegisGz.size < __aegisBestGz.size)) {
+                    __aegisBestGz = __aegisGz
+                    __aegisBestPrefix = __aegisKinds[__aegisIndex]
+                }
+            }
+            val __aegisChosen = __aegisBestGz
+            if (__aegisChosen == null || __aegisTotal + __aegisChosen.size.toLong() > 64512L) {
                 if (__aegisNotes < 5) {
                     __aegisLines.add("[" + __aegisRel + " was not attached: files are too large]")
                     __aegisNotes++
                 }
                 continue
             }
-            __aegisWire = __aegisGz
+            __aegisWire = __aegisChosen
+            __aegisPrefix = __aegisBestPrefix
         }
         __aegisTotal += __aegisWire.size.toLong()
         __aegisCount++
-        __aegisLines.add((if (__aegisPacked) "__AEGIS_GZIP_" else "__AEGIS_FILE_") + "__AEGIS_TOKEN__" + "__ " + __aegisEnc.encodeToString(__aegisRel.toByteArray(java.nio.charset.StandardCharsets.UTF_8)) + " " + __aegisEnc.encodeToString(__aegisWire))
+        __aegisLines.add(__aegisPrefix + "__AEGIS_TOKEN__" + "__ " + __aegisEnc.encodeToString(__aegisRel.toByteArray(java.nio.charset.StandardCharsets.UTF_8)) + " " + __aegisEnc.encodeToString(__aegisWire))
     }
     if (__aegisLines.size > 0) {
         println()
@@ -1172,6 +1486,30 @@ object Main extends App {
       case __aegisE: Throwable => null
     }
   }
+  def __aegisXor(__aegisBytes: Array[Byte]): Array[Byte] = {
+    val __aegisOut = new Array[Byte](__aegisBytes.length)
+    var __aegisPrev = 0
+    var __aegisI = 0
+    while (__aegisI < __aegisBytes.length) {
+      val __aegisV = __aegisBytes(__aegisI) & 0xff
+      __aegisOut(__aegisI) = ((__aegisV ^ __aegisPrev) & 0xff).toByte
+      __aegisPrev = __aegisV
+      __aegisI += 1
+    }
+    __aegisOut
+  }
+  def __aegisDelta(__aegisBytes: Array[Byte]): Array[Byte] = {
+    val __aegisOut = new Array[Byte](__aegisBytes.length)
+    var __aegisPrev = 0
+    var __aegisI = 0
+    while (__aegisI < __aegisBytes.length) {
+      val __aegisV = __aegisBytes(__aegisI) & 0xff
+      __aegisOut(__aegisI) = ((__aegisV - __aegisPrev) & 0xff).toByte
+      __aegisPrev = __aegisV
+      __aegisI += 1
+    }
+    __aegisOut
+  }
   for (__aegisRel <- __aegisScan()) {
     if (!__aegisBefore.contains(__aegisRel)) {
       val __aegisFile = new java.io.File(__aegisBase, __aegisRel)
@@ -1179,7 +1517,7 @@ object Main extends App {
       if (__aegisData != null) {
         val __aegisSize = __aegisData.length.toLong
         var __aegisWire: Array[Byte] = __aegisData
-        var __aegisPacked = false
+        var __aegisPrefix = "__AEGIS_FILE_"
         var __aegisOk = true
         if (__aegisCount >= 5) {
           if (__aegisNotes < 5) {
@@ -1194,22 +1532,34 @@ object Main extends App {
           }
           __aegisOk = false
         } else if (__aegisTotal + __aegisSize > 64512L) {
-          val __aegisPackedData = __aegisGzip(__aegisData)
-          if (__aegisPackedData == null || __aegisTotal + __aegisPackedData.length.toLong > 64512L) {
+          val __aegisKinds = Array("__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_")
+          val __aegisInputs = Array(__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData))
+          var __aegisBest: Array[Byte] = null
+          var __aegisBestPrefix = ""
+          var __aegisIndex = 0
+          while (__aegisIndex < __aegisKinds.length) {
+            val __aegisGz = __aegisGzip(__aegisInputs(__aegisIndex))
+            if (__aegisGz != null && (__aegisBest == null || __aegisGz.length < __aegisBest.length)) {
+              __aegisBest = __aegisGz
+              __aegisBestPrefix = __aegisKinds(__aegisIndex)
+            }
+            __aegisIndex += 1
+          }
+          if (__aegisBest == null || __aegisTotal + __aegisBest.length.toLong > 64512L) {
             if (__aegisNotes < 5) {
               __aegisLines += ("[" + __aegisRel + " was not attached: files are too large]")
               __aegisNotes += 1
             }
             __aegisOk = false
           } else {
-            __aegisWire = __aegisPackedData
-            __aegisPacked = true
+            __aegisWire = __aegisBest
+            __aegisPrefix = __aegisBestPrefix
           }
         }
         if (__aegisOk) {
           __aegisTotal += __aegisWire.length.toLong
           __aegisCount += 1
-          __aegisLines += ((if (__aegisPacked) "__AEGIS_GZIP_" else "__AEGIS_FILE_") + "__AEGIS_TOKEN__" + "__ " + __aegisEnc.encodeToString(__aegisRel.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + " " + __aegisEnc.encodeToString(__aegisWire))
+          __aegisLines += (__aegisPrefix + "__AEGIS_TOKEN__" + "__ " + __aegisEnc.encodeToString(__aegisRel.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + " " + __aegisEnc.encodeToString(__aegisWire))
         }
       }
     }
@@ -1274,6 +1624,34 @@ func __aegisGzip(_ path: String) -> Data? {
     if process.terminationStatus != 0 || data.isEmpty { return nil }
     return data
 }
+func __aegisGzipData(_ data: Data) -> Data? {
+    let tmpPath = NSTemporaryDirectory() + "__aegis_" + String(ProcessInfo.processInfo.processIdentifier) + "_" + String(data.count) + ".bin"
+    do { try data.write(to: URL(fileURLWithPath: tmpPath)) } catch { return nil }
+    defer { try? FileManager.default.removeItem(atPath: tmpPath) }
+    return __aegisGzip(tmpPath)
+}
+func __aegisXor(_ data: Data) -> Data {
+    var out = [UInt8](repeating: 0, count: data.count)
+    var prev: UInt8 = 0
+    var i = 0
+    for b in data {
+        out[i] = b ^ prev
+        prev = b
+        i += 1
+    }
+    return Data(out)
+}
+func __aegisDelta(_ data: Data) -> Data {
+    var out = [UInt8](repeating: 0, count: data.count)
+    var prev: UInt8 = 0
+    var i = 0
+    for b in data {
+        out[i] = b &- prev
+        prev = b
+        i += 1
+    }
+    return Data(out)
+}
 func __aegisDump(_ before: [String]) {
     let base = FileManager.default.currentDirectoryPath
     let beforeSet = Set(before)
@@ -1292,11 +1670,26 @@ func __aegisDump(_ before: [String]) {
             continue
         }
         var wire = data
-        var packed = false
+        var prefix = "__AEGIS_FILE_"
         if total + wire.count > 64512 {
-            packed = true
-            if let gz = __aegisGzip(base + "/" + rel), total + gz.count <= 64512 {
-                wire = gz
+            let candidates: [(String, Data)] = [
+                ("__AEGIS_GZIP_", data),
+                ("__AEGIS_XOR_", __aegisXor(data)),
+                ("__AEGIS_DELTA_", __aegisDelta(data))
+            ]
+            var best: Data? = nil
+            var bestPrefix = ""
+            for (candidatePrefix, candidateData) in candidates {
+                if let gz = __aegisGzipData(candidateData), total + gz.count <= 64512 {
+                    if best == nil || gz.count < best!.count {
+                        best = gz
+                        bestPrefix = candidatePrefix
+                    }
+                }
+            }
+            if let packed = best {
+                wire = packed
+                prefix = bestPrefix
             } else {
                 if notes < 5 { lines.append("[" + rel + " was not attached: files are too large]"); notes += 1 }
                 continue
@@ -1305,7 +1698,6 @@ func __aegisDump(_ before: [String]) {
         total += wire.count
         count += 1
         let name = Data(rel.utf8).base64EncodedString()
-        let prefix = packed ? "__AEGIS_GZIP_" : "__AEGIS_FILE_"
         lines.append(prefix + "__AEGIS_TOKEN__" + "__ " + name + " " + wire.base64EncodedString())
     }
     if !lines.isEmpty {
@@ -1490,6 +1882,52 @@ static unsigned char *__aegis_gzip_file(const char *path, size_t *out_len) {
     return data;
 }
 
+static int __aegis_tmp_seq = 0;
+
+static unsigned char *__aegis_gzip_data(const unsigned char *data, size_t len, size_t *out_len) {
+    char path[128];
+    FILE *f;
+    unsigned char *out;
+    snprintf(path, sizeof(path), "/tmp/__aegis_%ld_%d.bin", (long)getpid(), ++__aegis_tmp_seq);
+    f = fopen(path, "wb");
+    if (!f) return NULL;
+    if (len > 0 && fwrite(data, 1, len, f) != len) {
+        fclose(f);
+        remove(path);
+        return NULL;
+    }
+    fclose(f);
+    out = __aegis_gzip_file(path, out_len);
+    remove(path);
+    return out;
+}
+
+static unsigned char *__aegis_xor_data(const unsigned char *data, size_t len) {
+    unsigned char *out = (unsigned char *)malloc(len > 0 ? len : 1);
+    unsigned int prev = 0;
+    size_t i;
+    if (!out) return NULL;
+    for (i = 0; i < len; i++) {
+        unsigned int v = data[i];
+        out[i] = (unsigned char)(v ^ prev);
+        prev = v;
+    }
+    return out;
+}
+
+static unsigned char *__aegis_delta_data(const unsigned char *data, size_t len) {
+    unsigned char *out = (unsigned char *)malloc(len > 0 ? len : 1);
+    unsigned int prev = 0;
+    size_t i;
+    if (!out) return NULL;
+    for (i = 0; i < len; i++) {
+        unsigned int v = data[i];
+        out[i] = (unsigned char)((v - prev) & 255);
+        prev = v;
+    }
+    return out;
+}
+
 static void __aegis_dump(void) {
     struct __aegis_names after = __aegis_scan();
     char *lines = NULL;
@@ -1513,7 +1951,7 @@ static void __aegis_dump(void) {
         int k;
         unsigned char *wire = NULL;
         size_t wire_len = 0;
-        int packed = 0;
+        const char *prefix = "__AEGIS_FILE_";
         int ok = 1;
         for (k = 0; k < __aegis_before.count; k++) {
             if (strcmp(__aegis_before.items[k], rel) == 0) { seen = 1; break; }
@@ -1539,15 +1977,51 @@ static void __aegis_dump(void) {
             continue;
         }
         if (total + size > 64512) {
-            packed = 1;
-            wire = __aegis_gzip_file(full, &wire_len);
-            if (wire == NULL || total + (long long)wire_len > 64512) {
+            FILE *f = fopen(full, "rb");
+            unsigned char *raw = NULL;
+            unsigned char *xor_data = NULL;
+            unsigned char *delta_data = NULL;
+            unsigned char *cands[3] = { NULL, NULL, NULL };
+            const char *kinds[3] = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
+            size_t lens[3] = { 0, 0, 0 };
+            int best = -1;
+            if (f) {
+                raw = (unsigned char *)malloc((size_t)(size > 0 ? size : 1));
+                if (raw && fread(raw, 1, (size_t)size, f) != (size_t)size) {
+                    free(raw);
+                    raw = NULL;
+                }
+                fclose(f);
+            }
+            if (raw != NULL) {
+                xor_data = __aegis_xor_data(raw, (size_t)size);
+                delta_data = __aegis_delta_data(raw, (size_t)size);
+                cands[0] = __aegis_gzip_data(raw, (size_t)size, &lens[0]);
+                if (xor_data != NULL) cands[1] = __aegis_gzip_data(xor_data, (size_t)size, &lens[1]);
+                if (delta_data != NULL) cands[2] = __aegis_gzip_data(delta_data, (size_t)size, &lens[2]);
+                for (k = 0; k < 3; k++) {
+                    if (cands[k] != NULL && (best < 0 || lens[k] < lens[best])) best = k;
+                }
+            }
+            free(raw);
+            free(xor_data);
+            free(delta_data);
+            if (best >= 0 && total + (long long)lens[best] <= 64512) {
+                wire = cands[best];
+                wire_len = lens[best];
+                prefix = kinds[best];
+                cands[best] = NULL;
+            } else {
                 ok = 0;
+            }
+            for (k = 0; k < 3; k++) free(cands[k]);
+            if (!ok) {
                 if (notes < 5) {
                     snprintf(note, sizeof(note), "[%s was not attached: files are too large]\n", rel);
                     __aegis_append(&lines, &lines_len, &lines_cap, note);
                     notes++;
                 }
+                continue;
             }
         } else {
             FILE *f = fopen(full, "rb");
@@ -1565,7 +2039,7 @@ static void __aegis_dump(void) {
                 __aegis_b64(wire, wire_len, data_b64);
                 total += (long long)wire_len;
                 count++;
-                __aegis_append(&lines, &lines_len, &lines_cap, packed ? "__AEGIS_GZIP_" : "__AEGIS_FILE_");
+                __aegis_append(&lines, &lines_len, &lines_cap, prefix);
                 __aegis_append(&lines, &lines_len, &lines_cap, "__AEGIS_TOKEN__");
                 __aegis_append(&lines, &lines_len, &lines_cap, "__ ");
                 __aegis_append(&lines, &lines_len, &lines_cap, name_b64);
