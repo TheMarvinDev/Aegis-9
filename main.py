@@ -22,10 +22,13 @@ from config import (
 from formatting import split_message
 from memory import MemoryStore
 from qwen import QwenClient, QwenError
+from sandbox import SANDBOX_LANGUAGES, SandboxClient, SandboxError, format_result
 
 log = logging.getLogger("aegis9")
 
 PROMPT_MAX_LENGTH = 6000
+SANDBOX_CODE_MAX_LENGTH = 4000
+SANDBOX_STDIN_MAX_LENGTH = 1000
 PING_ONLY_TEXT = "(pinged you with no other text)"
 BOTTALK_FLAG = "bottalk"
 BOTTALK_COMMAND = "!bottalk"
@@ -54,6 +57,7 @@ class AegisClient(discord.Client):
         config: Config,
         qwen: QwenClient,
         memory: MemoryStore | None = None,
+        sandbox: SandboxClient | None = None,
     ) -> None:
         intents = discord.Intents.default()
         intents.guild_messages = True
@@ -62,6 +66,7 @@ class AegisClient(discord.Client):
         self.config = config
         self.qwen = qwen
         self.memory = memory or MemoryStore(config.memory_db_path)
+        self.sandbox = sandbox if sandbox is not None else SandboxClient()
         self.tree = app_commands.CommandTree(self)
         self._channel_locks: dict[int, asyncio.Lock] = {}
         self._bottalk_last: dict[int, float] = {}
@@ -144,6 +149,72 @@ class AegisClient(discord.Client):
             await interaction.response.send_message(
                 f"I forgot {removed} stored message(s) in this channel.", ephemeral=True
             )
+
+        @self.tree.command(
+            name="sandbox",
+            description="Run a short code snippet in a safe sandbox",
+        )
+        @app_commands.describe(
+            language="Programming language",
+            code="The code to run",
+            stdin="Optional input text the program reads",
+        )
+        @app_commands.choices(
+            language=[
+                app_commands.Choice(name=label, value=value)
+                for value, (_language_id, label) in SANDBOX_LANGUAGES.items()
+            ]
+        )
+        async def sandbox(
+            interaction: discord.Interaction,
+            language: app_commands.Choice[str],
+            code: app_commands.Range[str, 1, SANDBOX_CODE_MAX_LENGTH],
+            stdin: str = "",
+        ) -> None:
+            code = code.strip()
+            if not code:
+                await interaction.response.send_message(
+                    "Give me some code to run.", ephemeral=True
+                )
+                return
+
+            try:
+                await interaction.response.defer()
+            except discord.HTTPException:
+                log.exception("Could not acknowledge /sandbox")
+                return
+
+            try:
+                result = await self.sandbox.run(
+                    language.value,
+                    code,
+                    stdin=(stdin or "").strip()[:SANDBOX_STDIN_MAX_LENGTH],
+                )
+            except SandboxError as error:
+                log.error(
+                    "Sandbox request failed: %s (%s)",
+                    error,
+                    error.detail or "no details",
+                )
+                await self._edit_reply(interaction, str(error))
+                return
+            except Exception:
+                log.exception("Unexpected error while running sandbox code")
+                await self._edit_reply(
+                    interaction,
+                    "Something went wrong in the sandbox. Check the bot logs.",
+                )
+                return
+
+            try:
+                chunks = split_message(format_result(result))
+                if not chunks:
+                    chunks = ["(The sandbox returned no output.)"]
+                await interaction.edit_original_response(content=chunks[0])
+                for chunk in chunks[1:]:
+                    await interaction.followup.send(chunk)
+            except discord.HTTPException:
+                log.exception("Could not send the sandbox result to Discord")
 
         @self.tree.command(
             name="bottalk",
@@ -387,14 +458,15 @@ class AegisClient(discord.Client):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
             log.info(
-                "Slash commands /ask, /forget and /bottalk registered in server %s.",
+                "Slash commands /ask, /forget, /sandbox and /bottalk registered "
+                "in server %s.",
                 self.config.discord_guild_id,
             )
         else:
             await self.tree.sync()
             log.info(
-                "Slash commands /ask, /forget and /bottalk registered globally. "
-                "Global commands can take up to an hour to appear."
+                "Slash commands /ask, /forget, /sandbox and /bottalk registered "
+                "globally. Global commands can take up to an hour to appear."
             )
 
     async def on_ready(self) -> None:
@@ -423,7 +495,10 @@ def main() -> int:
         reasoning_effort=config.qwen_reasoning_effort,
     )
     memory = MemoryStore(config.memory_db_path)
-    client = AegisClient(config, qwen, memory)
+    sandbox = SandboxClient(
+        base_url=config.sandbox_url, api_key=config.sandbox_api_key
+    )
+    client = AegisClient(config, qwen, memory, sandbox)
 
     try:
         client.run(config.discord_token, log_handler=None)
