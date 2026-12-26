@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import time
 
@@ -107,6 +108,35 @@ class MemoryStore:
         finally:
             conn.close()
 
+    def _stats(self, channel_id: int, max_chars: int) -> dict[str, int]:
+        if not self._ready:
+            self._setup()
+            self._ready = True
+        conn = self._connect()
+        try:
+            total = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            channels = conn.execute(
+                "SELECT COUNT(DISTINCT channel_id) FROM messages"
+            ).fetchone()[0]
+            channel_messages = conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE channel_id = ?", (channel_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        history = self._history(channel_id, max_chars)
+        try:
+            db_bytes = os.path.getsize(self.path)
+        except OSError:
+            db_bytes = 0
+        return {
+            "total_messages": int(total),
+            "channels": int(channels),
+            "channel_messages": int(channel_messages),
+            "context_messages": len(history),
+            "context_chars": sum(len(item["content"]) for item in history),
+            "db_bytes": int(db_bytes),
+        }
+
     @staticmethod
     def _flag_key(name: str, channel_id: int) -> str:
         return f"{name}:{channel_id}"
@@ -149,6 +179,12 @@ class MemoryStore:
     ) -> list[dict[str, str]]:
         async with self._lock:
             return await asyncio.to_thread(self._history, channel_id, max_chars)
+
+    async def stats(
+        self, channel_id: int, max_chars: int = DEFAULT_MAX_CHARS
+    ) -> dict[str, int]:
+        async with self._lock:
+            return await asyncio.to_thread(self._stats, channel_id, max_chars)
 
     async def clear(self, channel_id: int) -> int:
         async with self._lock:

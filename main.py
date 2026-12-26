@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 import re
 import sys
 import time
+from urllib.parse import urlparse
 
 import discord
 from discord import app_commands
@@ -59,6 +61,28 @@ def user_message_for(error: QwenError) -> str:
     return f"The model API returned an error (HTTP {status}). Check the bot logs."
 
 
+def _duration_text(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m {secs}s"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _size_text(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.2f} MB"
+
+
 def safe_attachment_name(name: str, used: set[str]) -> str:
     """Make a sandbox file name safe to add as a Discord attachment."""
     base = (name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
@@ -101,6 +125,7 @@ class AegisClient(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self._channel_locks: dict[int, asyncio.Lock] = {}
         self._bottalk_last: dict[int, float] = {}
+        self._started_at = time.monotonic()
         self._register_commands()
 
     def _lock_for(self, channel_id: int) -> asyncio.Lock:
@@ -180,6 +205,22 @@ class AegisClient(discord.Client):
             await interaction.response.send_message(
                 f"I forgot {removed} stored message(s) in this channel.", ephemeral=True
             )
+
+        @self.tree.command(
+            name="status",
+            description="Show Aegis-9 status: model, memory, tokens and health",
+        )
+        async def status(interaction: discord.Interaction) -> None:
+            try:
+                await interaction.response.defer(ephemeral=True)
+            except discord.HTTPException:
+                log.exception("Could not acknowledge /status")
+                return
+            embed = await self._status_embed(interaction.channel_id or 0)
+            try:
+                await interaction.edit_original_response(embed=embed)
+            except discord.HTTPException:
+                log.exception("Could not send the status answer")
 
         @self.tree.command(
             name="sandbox",
@@ -326,6 +367,126 @@ class AegisClient(discord.Client):
             await interaction.response.send_message(
                 self._bottalk_text(enabled), ephemeral=True
             )
+
+    async def _status_embed(self, channel_id: int) -> discord.Embed:
+        uptime = time.monotonic() - self._started_at
+        latency = float(self.latency or 0.0)
+        if math.isfinite(latency) and latency > 0:
+            ping_text = f"{latency * 1000:.0f} ms"
+        else:
+            ping_text = "not measured yet"
+        model_host = (
+            urlparse(self.config.qwen_base_url).netloc or self.config.qwen_base_url
+        )
+        sandbox_host = (
+            urlparse(self.config.sandbox_url).netloc or self.config.sandbox_url
+        )
+
+        if self.qwen.last_error:
+            model_health = "Error: " + self.qwen.last_error[:200]
+        elif self.qwen.requests:
+            model_health = "OK"
+        else:
+            model_health = "No request yet"
+        last_answer = (
+            f"{self.qwen.last_latency:.1f} s"
+            if self.qwen.last_latency is not None
+            else "none yet"
+        )
+
+        memory_error = ""
+        stats: dict[str, int] | None = None
+        try:
+            stats = await self.memory.stats(
+                channel_id, self.config.memory_max_chars
+            )
+        except Exception as error:
+            log.exception("Could not read the memory stats")
+            memory_error = str(error)[:200]
+
+        bottalk = False
+        try:
+            bottalk = await self.memory.get_flag(BOTTALK_FLAG, channel_id)
+        except Exception:
+            log.exception("Could not read the bot talk setting")
+
+        embed = discord.Embed(
+            title="Aegis-9 status",
+            color=discord.Color.from_rgb(229, 57, 53),
+        )
+
+        embed.add_field(
+            name="Bot",
+            value=(
+                f"Online: yes\n"
+                f"Uptime: {_duration_text(uptime)}\n"
+                f"Gateway ping: {ping_text}\n"
+                f"Servers: {len(self.guilds)}"
+            ),
+            inline=True,
+        )
+        embed.add_field(
+            name="Model",
+            value=(
+                f"Name: `{self.config.qwen_model}`\n"
+                f"Provider: `{model_host}`\n"
+                f"Max answer tokens: {self.config.qwen_max_tokens:,}\n"
+                f"Thinking: {self.config.qwen_reasoning_effort}\n"
+                f"Health: {model_health}\n"
+                f"Last answer: {last_answer}"
+            ),
+            inline=False,
+        )
+
+        if self.qwen.usage_reported:
+            tokens_text = (
+                f"Requests: {self.qwen.requests:,} "
+                f"(failures: {self.qwen.failures:,})\n"
+                f"Prompt: {self.qwen.prompt_tokens:,}\n"
+                f"Completion: {self.qwen.completion_tokens:,}\n"
+                f"Total: {self.qwen.total_tokens:,}\n"
+                f"Last answer: {self.qwen.last_prompt_tokens:,} in, "
+                f"{self.qwen.last_completion_tokens:,} out"
+            )
+        else:
+            tokens_text = (
+                f"Requests: {self.qwen.requests:,} "
+                f"(failures: {self.qwen.failures:,})\n"
+                "The model API has not reported token counts yet."
+            )
+        embed.add_field(name="Tokens since bot start", value=tokens_text, inline=False)
+
+        if stats is not None:
+            limit = self.config.memory_max_chars
+            used = stats["context_chars"]
+            percent = (used / limit * 100) if limit > 0 else 0.0
+            memory_text = (
+                f"Database: OK, {_size_text(stats['db_bytes'])}\n"
+                f"Stored messages: {stats['total_messages']:,} "
+                f"in {stats['channels']:,} channel(s)\n"
+                f"This channel: {stats['channel_messages']:,} message(s)\n"
+                f"Context for next answer: {stats['context_messages']:,} message(s), "
+                f"{used:,} / {limit:,} chars ({percent:.0f}%)"
+            )
+        else:
+            memory_text = "Database: error, " + (memory_error or "unknown error")
+        embed.add_field(name="Memory", value=memory_text, inline=False)
+
+        embed.add_field(
+            name="Sandbox and channel",
+            value=(
+                f"Sandbox provider: `{sandbox_host}`\n"
+                f"Languages: {len(SANDBOX_LANGUAGES)}\n"
+                f"Max input file: {_size_text(SANDBOX_INPUT_MAX_BYTES)}\n"
+                f"Bot talk in this channel: {'on' if bottalk else 'off'}"
+            ),
+            inline=False,
+        )
+        embed.set_footer(
+            text="Token counts and uptime reset when the bot restarts. "
+            "Only you can see this message."
+        )
+        return embed
 
     @staticmethod
     def _bottalk_text(enabled: bool) -> str:
@@ -533,14 +694,14 @@ class AegisClient(discord.Client):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
             log.info(
-                "Slash commands /ask, /forget, /sandbox and /bottalk registered "
+                "Slash commands /ask, /forget, /status, /sandbox and /bottalk registered "
                 "in server %s.",
                 self.config.discord_guild_id,
             )
         else:
             await self.tree.sync()
             log.info(
-                "Slash commands /ask, /forget, /sandbox and /bottalk registered "
+                "Slash commands /ask, /forget, /status, /sandbox and /bottalk registered "
                 "globally. Global commands can take up to an hour to appear."
             )
 

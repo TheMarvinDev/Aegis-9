@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 import aiohttp
@@ -47,6 +48,14 @@ def _read_content(content: Any) -> str:
     return ""
 
 
+def _token_count(value: Any) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return count if count > 0 else 0
+
+
 def _error_detail(data: Any, raw: str) -> str:
     if isinstance(data, dict):
         error = data.get("error")
@@ -85,12 +94,58 @@ class QwenClient:
         self.reasoning_effort = reasoning_effort
         self.timeout = timeout
         self.system_prompt = system_prompt
+        # Counters since the bot started. Used by the /status command.
+        self.requests = 0
+        self.failures = 0
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.total_tokens = 0
+        self.last_prompt_tokens = 0
+        self.last_completion_tokens = 0
+        self.last_total_tokens = 0
+        self.last_latency: float | None = None
+        self.last_error: str | None = None
+        self.usage_reported = False
 
     async def ask(
         self,
         prompt: str,
         history: list[dict[str, str]] | None = None,
     ) -> str:
+        started = time.monotonic()
+        try:
+            text, usage = await self._ask(prompt, history)
+        except QwenError as error:
+            self.failures += 1
+            self.last_error = str(error)
+            raise
+        self._record_usage(usage, time.monotonic() - started)
+        return text
+
+    def _record_usage(self, usage: Any, elapsed: float) -> None:
+        usage = usage if isinstance(usage, dict) else {}
+        prompt_tokens = _token_count(usage.get("prompt_tokens"))
+        completion_tokens = _token_count(usage.get("completion_tokens"))
+        total_tokens = _token_count(usage.get("total_tokens"))
+        if total_tokens == 0:
+            total_tokens = prompt_tokens + completion_tokens
+        self.requests += 1
+        self.prompt_tokens += prompt_tokens
+        self.completion_tokens += completion_tokens
+        self.total_tokens += total_tokens
+        self.last_prompt_tokens = prompt_tokens
+        self.last_completion_tokens = completion_tokens
+        self.last_total_tokens = total_tokens
+        if total_tokens:
+            self.usage_reported = True
+        self.last_latency = elapsed
+        self.last_error = None
+
+    async def _ask(
+        self,
+        prompt: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> tuple[str, Any]:
         messages: list[dict[str, str]] = [
             {"role": "system", "content": self.system_prompt}
         ]
@@ -153,4 +208,4 @@ class QwenClient:
         if not text:
             raise QwenError("The model API returned an empty answer.", 502)
 
-        return text
+        return text, data.get("usage")
