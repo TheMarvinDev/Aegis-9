@@ -1,19 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="AEGIS-9 mark">
-  <defs>
-    <linearGradient id="aegis-red" x1="18" y1="18" x2="108" y2="112" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FF3B4F"/>
-      <stop offset="0.55" stop-color="#EF233C"/>
-      <stop offset="1" stop-color="#C81E32"/>
-    </linearGradient>
-    <filter id="aegis-glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="2.4" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
-  <g fill="url(#aegis-red)" filter="url(#aegis-glow)">
+  <g fill="#FFFFFF">
     <path d="M19 98 L57 31 L79 68 L70 74 L57 54 L43 82 Z"/>
     <path d="M64 32 L106 32 C106 55 88 72 48 83 L42 80 C77 70 94 54 94 45 L64 45 Z"/>
     <path d="M73 80 L85 74 C88 84 92 90 99 94 L87 97 C80 92 76 87 73 80 Z"/>

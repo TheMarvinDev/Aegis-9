@@ -1,6 +1,6 @@
 # Aegis-9
 
-Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python. The repository also includes a crimson-themed web chat interface that calls Qwen through a Cloudflare Worker. See [Web interface](#web-interface).
+Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses an OpenAI-compatible Chat Completions API. Inferway is the default provider. The bot is written in Python. The repository also includes a classic dark ChatGPT-style web chat interface, inspired by LegacyGPT, that calls Qwen through a Cloudflare Worker. See [Web interface](#web-interface).
 
 ## Commands and chat
 
@@ -39,7 +39,7 @@ Each message the bot reads is sent to the model and uses tokens. Use the bot in 
 
 ## Web interface
 
-The repository includes a responsive crimson web chat interface for AEGIS-9. It recreates the classic dark chat layout with a crimson theme: sidebar chat history, model selector, alternating message bands, Markdown with highlighted code blocks, starter cards, and a stop button. Answers come from **Qwen** through a small Cloudflare Worker. The API key stays on the server.
+The repository includes a responsive classic dark chat interface for AEGIS-9, designed after [LegacyGPT](https://github.com/Al33xxGubby3000/LegacyGPT). It uses a dark charcoal sidebar, alternating message rows, a red user avatar, a green assistant avatar, a centered model selector, Markdown with highlighted code blocks, classic starter cards, and a "Stop generating" button. Answers come from **Qwen** through a small Cloudflare Worker. The API key stays on the server.
 
 The page is static and has no dependencies. It stores chats and settings in the browser's localStorage (`aegis9.chat.state.v1`). When you send a message, it posts the recent conversation to `/api/chat` on the same site. The Worker in `worker.js` adds the AEGIS-9 system prompt and calls the OpenAI-compatible Qwen endpoint. The browser never sees `QWEN_API_KEY`.
 
@@ -90,14 +90,14 @@ Open http://localhost:8788. You can add the optional Qwen variables to `.dev.var
 Web files:
 
 - `index.html` — page shell, dialogs, inline icon and logo fallback.
-- `styles.css` — crimson theme, layout and responsive rules.
+- `styles.css` — classic dark LegacyGPT-style theme, layout and responsive rules.
 - `markdown.js` — safe Markdown renderer and syntax highlighter.
 - `responses.js` — starter cards and local fallback answers for Core and Redline.
 - `app.js` — state, localStorage, chat list, Qwen request, streaming, copy and dialogs.
 - `worker.js` — Cloudflare Worker entry point that serves `/api/chat`, keeps `QWEN_API_KEY` on the server, and calls Qwen.
 - `wrangler.jsonc` — Cloudflare Worker and static asset settings.
 - `.assetsignore` — files kept out of the public static website upload.
-- `assets/aegis-mark.svg` — red AEGIS-9 mark used for the avatar and emblem. Each mark also has an inline SVG fallback.
+- `assets/aegis-mark.svg` — white AEGIS-9 mark used on the green avatar and emblem. Each mark also has an inline SVG fallback.
 
 ## Setup
 
@@ -188,7 +188,7 @@ app.js              Web state, storage, Qwen request, streaming and interactions
 worker.js           Cloudflare Worker entry point and /api/chat route (keeps QWEN_API_KEY server-side)
 wrangler.jsonc      Workers Builds and static assets configuration
 .assetsignore       Files kept out of the public static asset upload
-assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
+assets/aegis-mark.svg  White AEGIS-9 mark for the web interface
 ```
 
 Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py` to syntax-check the source files.

@@ -12,7 +12,7 @@
   const DEFAULT_MODEL = 'core';
   const STOPPED_EMPTY_TEXT = '*Generation stopped before any output.*';
   const LOCAL_REPLY_NOTE = '> **Local demo reply.** The live Qwen chat is not available here.\n\n';
-  const MOBILE_QUERY = '(max-width: 900px)';
+  const MOBILE_QUERY = '(max-width: 768px)';
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   const MODELS = {
@@ -42,6 +42,8 @@
     composerForm: $('composer-form'),
     promptInput: $('prompt-input'),
     sendBtn: $('send-btn'),
+    stopBtn: $('stop-btn'),
+    mobileNewChatBtn: $('mobile-new-chat-btn'),
     toast: $('toast'),
     renameDialog: $('rename-dialog'),
     renameForm: $('rename-form'),
@@ -61,7 +63,6 @@
   };
 
   const mobileMedia = window.matchMedia(MOBILE_QUERY);
-  const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
   let state = loadState();
   let stream = null;
@@ -98,14 +99,6 @@
   function cssEscape(value) {
     if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(value);
     return String(value).replace(/["\\]/g, '\\$&');
-  }
-
-  function formatTime(timestamp) {
-    try { return timeFormatter.format(new Date(timestamp)); } catch (error) { return ''; }
-  }
-
-  function isoTime(timestamp) {
-    try { return new Date(timestamp).toISOString(); } catch (error) { return ''; }
   }
 
   function freshState() {
@@ -272,21 +265,13 @@
     persist();
   }
 
-  function groupFor(timestamp) {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    if (timestamp >= startOfToday) return 'Today';
-    if (timestamp >= startOfToday - 86400000) return 'Yesterday';
-    if (timestamp >= startOfToday - 7 * 86400000) return 'Previous 7 days';
-    return 'Older';
-  }
-
   function chatItemHTML(chat) {
     const active = chat.id === state.activeChatId;
     const title = escapeHTML(chat.title || 'Untitled chat');
     return (
       '<div class="chat-item' + (active ? ' active' : '') + '" data-chat-id="' + escapeHTML(chat.id) + '">' +
         '<button class="chat-select" type="button" data-action="open-chat"' + (active ? ' aria-current="true"' : '') + ' title="' + title + '">' +
+          icon('chat') +
           '<span class="chat-title">' + title + '</span>' +
         '</button>' +
         '<span class="chat-actions">' +
@@ -307,7 +292,7 @@
       );
     }
     return (
-      '<div class="sidebar-empty">' + icon('panel') +
+      '<div class="sidebar-empty">' + icon('chat') +
         '<span><strong>No chats yet</strong>Start a new chat and it will appear here.</span>' +
       '</div>'
     );
@@ -335,24 +320,7 @@
       return;
     }
 
-    let html = '';
-    if (query) {
-      html += '<h3 class="group-label">Results</h3>' + chats.map(chatItemHTML).join('');
-    } else {
-      const groups = new Map();
-      for (const chat of chats) {
-        const label = groupFor(chat.updatedAt);
-        if (!groups.has(label)) groups.set(label, []);
-        groups.get(label).push(chat);
-      }
-      for (const [label, items] of groups) {
-        html += '<section class="chat-group" aria-label="' + escapeHTML(label) + '">' +
-          '<h3 class="group-label">' + escapeHTML(label) + '</h3>' +
-          items.map(chatItemHTML).join('') +
-        '</section>';
-      }
-    }
-    els.chatList.innerHTML = html;
+    els.chatList.innerHTML = '<div class="chat-list-inner">' + chats.map(chatItemHTML).join('') + '</div>';
   }
 
   function setSearch(value, options) {
@@ -375,7 +343,7 @@
         '</span>' +
         icon('check', 'icon-check') +
       '</button>'
-    ).join('') + '<div class="model-menu-foot">MODEL PROFILE // QWEN VIA CLOUDFLARE</div>';
+    ).join('') + '<div class="model-menu-foot">Qwen via Cloudflare</div>';
   }
 
   function renderTopbar() {
@@ -419,7 +387,7 @@
     return (
       '<span class="thinking" role="status">' +
         '<span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span>' +
-        '<span class="thinking-label">Processing</span>' +
+        '<span class="thinking-label">Thinking</span>' +
       '</span>'
     );
   }
@@ -444,6 +412,16 @@
     body.appendChild(cursor);
   }
 
+  function roleHeaderHTML(isUser, message, model) {
+    if (isUser) return '<span class="msg-role">User</span>';
+    return (
+      '<span class="msg-role">Assistant</span>' +
+      '<span class="sys-tag">' + escapeHTML(model.tag) + '</span>' +
+      (message.failed ? '<span class="sys-tag is-muted">ERROR</span>' : '') +
+      (message.stopped ? '<span class="sys-tag is-muted">STOPPED</span>' : '')
+    );
+  }
+
   function messageHTML(message, chat) {
     const isUser = message.role === 'user';
     const model = MODELS[isUser ? null : (message.model || chat.model)] || MODELS[DEFAULT_MODEL];
@@ -457,14 +435,8 @@
       body = renderMarkdown(message.content || '*No response was saved.*');
     }
 
-    const tag = isUser
-      ? '<span class="sys-tag is-muted">YOU</span>'
-      : '<span class="sys-tag">' + escapeHTML(model.tag) + '</span>' +
-        (message.failed ? '<span class="sys-tag is-muted">ERROR</span>' : '') +
-        (message.stopped ? '<span class="sys-tag is-muted">STOPPED</span>' : '');
-
     const avatar = isUser
-      ? '<span class="msg-avatar user-avatar" aria-hidden="true">M</span>'
+      ? '<span class="msg-avatar user-avatar" aria-hidden="true">' + icon('person') + '</span>'
       : '<span class="msg-avatar assistant-avatar mark-shell" aria-hidden="true">' + markShellInner() + '</span>';
 
     const actions = isStreaming
@@ -472,18 +444,13 @@
       : '<div class="msg-actions"><button class="msg-action-btn" type="button" data-action="copy-message" aria-label="Copy message">' +
           icon('copy') + '<span>Copy</span></button></div>';
 
-    const time = escapeHTML(formatTime(message.createdAt));
     return (
       '<article class="band ' + (isUser ? 'band-user' : 'band-assistant') + (isStreaming ? ' is-streaming' : '') + '" ' +
         'data-message-id="' + escapeHTML(message.id) + '" aria-busy="' + (isStreaming ? 'true' : 'false') + '">' +
         '<div class="band-inner">' +
           avatar +
           '<div class="msg-main">' +
-            '<header class="msg-header">' +
-              '<span class="msg-author">' + (isUser ? 'Marvin' : 'AEGIS-9') + '</span>' +
-              tag +
-              (time ? '<time class="msg-time" datetime="' + escapeHTML(isoTime(message.createdAt)) + '">' + time + '</time>' : '') +
-            '</header>' +
+            '<header class="msg-header">' + roleHeaderHTML(isUser, message, model) + '</header>' +
             '<div class="message-body markdown"' + (isStreaming ? ' aria-live="off"' : '') + '>' + body + '</div>' +
             actions +
           '</div>' +
@@ -497,12 +464,8 @@
     const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
     const cards = STARTERS.map((starter) =>
       '<button class="starter-card" type="button" data-starter="' + starter.id + '">' +
-        '<span class="starter-icon" aria-hidden="true">' + icon(starter.icon) + '</span>' +
-        '<span class="starter-copy">' +
-          '<span class="starter-title">' + escapeHTML(starter.title) + '</span>' +
-          '<span class="starter-desc">' + escapeHTML(starter.desc) + '</span>' +
-        '</span>' +
-        icon('arrow-up-right', 'starter-arrow') +
+        '<span class="starter-title">' + escapeHTML(starter.title) + '</span>' +
+        '<span class="starter-desc">' + escapeHTML(starter.desc) + '</span>' +
       '</button>'
     ).join('');
 
@@ -511,10 +474,12 @@
         '<div class="empty-emblem">' +
           '<span class="emblem-mark mark-shell" aria-hidden="true">' + markShellInner() + '</span>' +
         '</div>' +
-        '<span class="empty-kicker">Secure channel // ready</span>' +
         '<h1 class="empty-title" id="empty-title">AEGIS-9</h1>' +
-        '<p class="empty-sub"><strong>' + greeting + ', Marvin.</strong> Ask anything, or start with one of these.</p>' +
-        '<div class="starter-grid">' + cards + '</div>' +
+        '<p class="empty-sub"><strong>' + greeting + ', Marvin.</strong> How can I help you today?</p>' +
+        '<div class="examples">' +
+          '<h2 class="examples-title">Examples</h2>' +
+          '<div class="starter-grid">' + cards + '</div>' +
+        '</div>' +
       '</section>'
     );
   }
@@ -533,11 +498,10 @@
   function renderComposerState() {
     const streaming = Boolean(stream);
     const hasText = els.promptInput.value.trim().length > 0;
-    els.sendBtn.classList.toggle('is-stop', streaming);
-    els.sendBtn.disabled = streaming ? false : !hasText;
-    const label = streaming ? 'Stop generating' : 'Send message';
-    els.sendBtn.setAttribute('aria-label', label);
-    els.sendBtn.title = label;
+    els.sendBtn.disabled = streaming || !hasText;
+    els.sendBtn.setAttribute('aria-label', 'Send message');
+    els.sendBtn.title = 'Send message';
+    if (els.stopBtn) els.stopBtn.hidden = !streaming;
   }
 
   function renderAll() {
@@ -559,7 +523,7 @@
   function resizeComposer() {
     const input = els.promptInput;
     input.style.height = 'auto';
-    const height = Math.min(Math.max(input.scrollHeight, 40), 200);
+    const height = Math.min(Math.max(input.scrollHeight, 24), 200);
     input.style.height = height + 'px';
     input.style.overflowY = input.scrollHeight > 200 ? 'auto' : 'hidden';
   }
@@ -743,14 +707,7 @@
     article.setAttribute('aria-busy', 'false');
 
     const header = article.querySelector('.msg-header');
-    if (header) {
-      header.innerHTML =
-        '<span class="msg-author">AEGIS-9</span>' +
-        '<span class="sys-tag">' + escapeHTML(model.tag) + '</span>' +
-        (message.failed ? '<span class="sys-tag is-muted">ERROR</span>' : '') +
-        (message.stopped ? '<span class="sys-tag is-muted">STOPPED</span>' : '') +
-        '<time class="msg-time" datetime="' + escapeHTML(isoTime(message.createdAt)) + '">' + escapeHTML(formatTime(message.createdAt)) + '</time>';
-    }
+    if (header) header.innerHTML = roleHeaderHTML(false, message, model);
 
     const body = article.querySelector('.message-body');
     if (body) {
@@ -1130,6 +1087,8 @@
 
   function bindEvents() {
     els.newChatBtn.addEventListener('click', newChat);
+    if (els.mobileNewChatBtn) els.mobileNewChatBtn.addEventListener('click', newChat);
+    if (els.stopBtn) els.stopBtn.addEventListener('click', () => stopGeneration());
     els.sidebarToggle.addEventListener('click', toggleSidebar);
     els.sidebarClose.addEventListener('click', () => {
       closeMobileSidebar();
