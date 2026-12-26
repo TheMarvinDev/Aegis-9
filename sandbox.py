@@ -13,6 +13,7 @@ import base64
 import binascii
 import json
 import secrets
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ DEFAULT_SANDBOX_URL = "https://api.paiza.io"
 DEFAULT_SANDBOX_API_KEY = "guest"
 POLL_INTERVAL_SECONDS = 0.7
 RESULT_MAX_CHARS = 1900
+MAX_UNPACKED_FILE_BYTES = 1024 * 1024
 
 # Slash command choice value -> (sandbox language ID, display label)
 SANDBOX_LANGUAGES: dict[str, tuple[str, str]] = {
@@ -77,9 +79,10 @@ class SandboxResult:
 # Runs the user's Python code as __main__, then prints new files created in
 # the working folder as base64 lines with a random token. The sandbox returns
 # at most 100,000 characters of stdout, so the text is capped and files are
-# limited to 63 KiB in total (about 86,000 base64 characters).
+# limited to 63 KiB in total (about 86,000 base64 characters) after gzip
+# compression when needed.
 _PYTHON_HARNESS = r'''
-import base64, contextlib, io, os, sys, traceback, types
+import base64, contextlib, gzip, io, os, sys, traceback, types
 
 _AEGIS_CODE = __AEGIS_CODE_JSON__
 _AEGIS_TOKEN = "__AEGIS_TOKEN__"
@@ -87,6 +90,7 @@ _AEGIS_CWD = os.getcwd()
 _AEGIS_MAX_OUTPUT = 10000
 _AEGIS_MAX_FILES = 5
 _AEGIS_MAX_BYTES = 63 * 1024
+_AEGIS_MAX_RAW = 1024 * 1024
 
 _aegis_before = set()
 for _aegis_root, _aegis_dirs, _aegis_names in os.walk(_AEGIS_CWD):
@@ -152,10 +156,7 @@ for _aegis_rel in sorted(_aegis_new):
                 "[" + _aegis_rel + " was not attached: too many files]"
             )
         continue
-    if (
-        _aegis_size > _AEGIS_MAX_BYTES
-        or _aegis_total + _aegis_size > _AEGIS_MAX_BYTES
-    ):
+    if _aegis_size > _AEGIS_MAX_RAW:
         if len(_aegis_notes) < 5:
             _aegis_notes.append(
                 "[" + _aegis_rel + " was not attached: files are too large]"
@@ -166,14 +167,25 @@ for _aegis_rel in sorted(_aegis_new):
             _aegis_data = _aegis_handle.read()
     except OSError:
         continue
+    _aegis_packed = False
+    if _aegis_total + len(_aegis_data) > _AEGIS_MAX_BYTES:
+        _aegis_data = gzip.compress(_aegis_data, compresslevel=9)
+        _aegis_packed = True
+        if _aegis_total + len(_aegis_data) > _AEGIS_MAX_BYTES:
+            if len(_aegis_notes) < 5:
+                _aegis_notes.append(
+                    "[" + _aegis_rel + " was not attached: files are too large]"
+                )
+            continue
     _aegis_total += len(_aegis_data)
     _aegis_count += 1
     _aegis_name = base64.urlsafe_b64encode(
         _aegis_rel.encode("utf-8")
     ).decode("ascii")
     _aegis_b64 = base64.b64encode(_aegis_data).decode("ascii")
+    _aegis_prefix = "__AEGIS_GZIP_" if _aegis_packed else "__AEGIS_FILE_"
     _aegis_markers.append(
-        "__AEGIS_FILE_" + _AEGIS_TOKEN + "__ " + _aegis_name + " " + _aegis_b64
+        _aegis_prefix + _AEGIS_TOKEN + "__ " + _aegis_name + " " + _aegis_b64
     )
 
 _aegis_text = _aegis_out.getvalue()
@@ -195,13 +207,35 @@ def _wrap_python(code: str, token: str) -> str:
     return source.replace("__AEGIS_CODE_JSON__", json.dumps(code))
 
 
+def _unpack(data: bytes) -> bytes | None:
+    """Decode gzip or zlib data, limited to MAX_UNPACKED_FILE_BYTES."""
+    try:
+        unpacker = zlib.decompressobj(47)
+        out = unpacker.decompress(data, MAX_UNPACKED_FILE_BYTES + 1)
+        if len(out) > MAX_UNPACKED_FILE_BYTES or unpacker.unconsumed_tail:
+            return None
+        out += unpacker.flush()
+    except zlib.error:
+        return None
+    if len(out) > MAX_UNPACKED_FILE_BYTES:
+        return None
+    return out
+
+
 def _extract_files(stdout: str, token: str) -> tuple[str, list[SandboxFile]]:
-    marker = "__AEGIS_FILE_" + token + "__ "
+    file_marker = "__AEGIS_FILE_" + token + "__ "
+    gzip_marker = "__AEGIS_GZIP_" + token + "__ "
     kept: list[str] = []
     files: list[SandboxFile] = []
     for line in stdout.split("\n"):
         line = line.rstrip("\r")
-        if not line.startswith(marker):
+        if line.startswith(file_marker):
+            marker = file_marker
+            packed = False
+        elif line.startswith(gzip_marker):
+            marker = gzip_marker
+            packed = True
+        else:
             kept.append(line)
             continue
         parts = line[len(marker):].split(" ", 1)
@@ -209,11 +243,21 @@ def _extract_files(stdout: str, token: str) -> tuple[str, list[SandboxFile]]:
             continue
         try:
             name = base64.urlsafe_b64decode(parts[0]).decode("utf-8")
-            content = base64.b64decode(parts[1], validate=True)
+            raw = base64.b64decode(parts[1], validate=True)
         except (ValueError, binascii.Error, UnicodeDecodeError):
             continue
-        if name:
-            files.append(SandboxFile(filename=name, content=content))
+        if not name:
+            continue
+        if packed:
+            content = _unpack(raw)
+            if content is None:
+                kept.append(
+                    "[" + name + " was not attached: files are too large]"
+                )
+                continue
+        else:
+            content = raw
+        files.append(SandboxFile(filename=name, content=content))
     return "\n".join(kept), files
 
 
