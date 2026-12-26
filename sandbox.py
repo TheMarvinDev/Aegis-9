@@ -1,8 +1,8 @@
 """Run short code snippets in a remote code sandbox.
 
 The default provider is the public paiza.io API with the free guest key.
-It needs no account and no API key. Python runs use a small wrapper that
-returns new files created in the working folder, so the bot can attach
+It needs no account and no API key. Runs use a small per-language wrapper
+that returns new files created in the working folder, so the bot can attach
 them to its Discord answer.
 """
 
@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
+
+from sandbox_files import wrap_source
 
 DEFAULT_SANDBOX_URL = "https://api.paiza.io"
 DEFAULT_SANDBOX_API_KEY = "guest"
@@ -260,7 +262,10 @@ class SandboxClient:
             raise SandboxError("There is no code to run.")
         api_language, label = SANDBOX_LANGUAGES[language]
         token = secrets.token_hex(12)
-        source = _wrap_python(code, token) if language == "python" else code
+        if language == "python":
+            source = _wrap_python(code, token)
+        else:
+            source = wrap_source(language, code, token)
 
         form = {
             "source_code": source,
@@ -302,11 +307,8 @@ class SandboxClient:
                 "The sandbox returned an invalid answer.", str(details)[:300]
             )
 
-        stdout = _text(details.get("stdout"))
-        files: tuple[SandboxFile, ...] = ()
-        if language == "python":
-            stdout, extracted = _extract_files(stdout, token)
-            files = tuple(extracted)
+        stdout, extracted = _extract_files(_text(details.get("stdout")), token)
+        files: tuple[SandboxFile, ...] = tuple(extracted)
 
         return SandboxResult(
             language=label,

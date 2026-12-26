@@ -48,7 +48,7 @@ The bot can run short code snippets in a remote sandbox. Use the `/sandbox` comm
 
 The answer shows the exit code and the program output, or the error message. Long output is shortened to fit one Discord message. Code that runs too long stops with a timeout.
 
-When Python code creates new files in its working folder, the bot sends them as Discord file attachments. It can attach up to 5 files, 63 KiB in total, per run. Files saved outside the working folder are not captured. Other languages send text output only.
+When code creates new files in its working folder, the bot sends them as Discord file attachments, in all 15 languages. It can attach up to 5 files, 63 KiB in total, per run. Files saved outside the working folder are not captured. Programs that stop immediately with a hard exit or crash before the code finishes may not attach their files. Very large text output can also push the file data out of the sandbox answer.
 
 By default the bot sends the code to the public paiza.io API with the free guest key. paiza.io is a third-party service, so do not put secrets or private data in sandbox code. Set `SANDBOX_API_KEY` to use your own paiza.io key if the guest key is too busy. The model cannot start sandbox runs by itself; people start them with `/sandbox`.
 
@@ -198,6 +198,7 @@ On a host such as Railway, set the start command to `python main.py` and add the
 main.py             Discord client, /ask, /forget, /sandbox and /bottalk commands, chat replies
 qwen.py             Qwen API client
 sandbox.py          Remote code sandbox client and result formatting
+sandbox_files.py    Per-language wrappers that collect files created by /sandbox code
 config.py           Environment variable loading and checks
 formatting.py       Long answer splitting for Discord messages
 memory.py           Chat memory stored in a local SQLite file
@@ -212,7 +213,7 @@ wrangler.jsonc      Workers Builds and static assets configuration
 assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
 ```
 
-Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py sandbox.py` to syntax-check the source files.
+Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py sandbox.py sandbox_files.py` to syntax-check the source files.
 
 ## Note about the model
 
