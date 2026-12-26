@@ -1221,7 +1221,7 @@ a { color: #9ECBFF; }
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 112px;
+  bottom: 148px;
   z-index: 120;
   max-width: calc(100vw - 32px);
   padding: 9px 14px;
@@ -1293,7 +1293,7 @@ a { color: #9ECBFF; }
   .empty-state { justify-content: flex-start; padding: 9vh 16px 22px; }
   .composer-shell { padding: 6px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .composer-hint { font-size: 11px; }
-  .toast { bottom: 104px; }
+  .toast { bottom: 138px; }
 }
 
 @media (hover: none) {
