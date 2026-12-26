@@ -9,6 +9,46 @@ from __future__ import annotations
 
 import re
 
+
+def _quoted(value: str) -> str:
+    return '"' + value + '"'
+
+
+def _chunks(value: str, size: int = 20000) -> list[str]:
+    return [value[i : i + size] for i in range(0, len(value), size)] or [""]
+
+
+def _java_data(value: str) -> str:
+    parts = [_quoted(part) for part in _chunks(value)]
+    if len(parts) == 1:
+        return parts[0]
+    return 'String.join("", ' + ", ".join(parts) + ")"
+
+
+def _kotlin_data(value: str) -> str:
+    parts = [_quoted(part) for part in _chunks(value)]
+    if len(parts) == 1:
+        return parts[0]
+    return "listOf(" + ", ".join(parts) + ').joinToString("")'
+
+
+def _scala_data(value: str) -> str:
+    parts = [_quoted(part) for part in _chunks(value)]
+    if len(parts) == 1:
+        return parts[0]
+    return "List(" + ", ".join(parts) + ').mkString("")'
+
+
+def _fill_input(
+    template: str, input_name: str, input_data: str, input_mode: str
+) -> str:
+    return (
+        template.replace("__AEGIS_INPUT_NAME__", input_name)
+        .replace("__AEGIS_INPUT_DATA__", input_data)
+        .replace("__AEGIS_INPUT_MODE__", input_mode)
+    )
+
+
 _JS_PREFIX = r'''
 const __aegis_fs = require("fs");
 const __aegis_path = require("path");
@@ -33,6 +73,23 @@ function __aegis_scan() {
   walk(__aegis_cwd, "");
   out.sort();
   return out;
+}
+const __aegisInputName = Buffer.from("__AEGIS_INPUT_NAME__", "base64").toString("utf8");
+if (__aegisInputName.length > 0) {
+  const __aegisInputMode = "__AEGIS_INPUT_MODE__";
+  let __aegisInputData = __aegis_zlib.gunzipSync(Buffer.from(__AEGIS_INPUT_DATA__, "base64"));
+  if (__aegisInputMode === "xor") {
+    const __aegisFixed = Buffer.alloc(__aegisInputData.length);
+    let __aegisPrev = 0;
+    for (let __aegisIndex = 0; __aegisIndex < __aegisInputData.length; __aegisIndex++) { __aegisPrev ^= __aegisInputData[__aegisIndex]; __aegisFixed[__aegisIndex] = __aegisPrev; }
+    __aegisInputData = __aegisFixed;
+  } else if (__aegisInputMode === "delta") {
+    const __aegisFixed = Buffer.alloc(__aegisInputData.length);
+    let __aegisPrev = 0;
+    for (let __aegisIndex = 0; __aegisIndex < __aegisInputData.length; __aegisIndex++) { __aegisPrev = (__aegisPrev + __aegisInputData[__aegisIndex]) & 255; __aegisFixed[__aegisIndex] = __aegisPrev; }
+    __aegisInputData = __aegisFixed;
+  }
+  __aegis_fs.writeFileSync(__aegis_path.join(__aegis_cwd, __aegisInputName), __aegisInputData);
 }
 const __aegis_before = new Set(__aegis_scan());
 let __aegis_done = false;
@@ -98,8 +155,16 @@ process.exit = function (code) { __aegis_dump(); __aegis_real_exit(code); };
 '''
 
 
-def _wrap_javascript(code: str, token: str) -> str:
-    prefix = _JS_PREFIX.replace("__AEGIS_TOKEN__", token)
+def _wrap_javascript(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
+    prefix = _fill_input(
+        _JS_PREFIX, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     body = (
         "try {\n"
         + code
@@ -232,14 +297,50 @@ module Aegis9Files
     end
   end
 end
+__aegis_input_name = Base64.strict_decode64("__AEGIS_INPUT_NAME__").force_encoding("UTF-8")
+unless __aegis_input_name.empty?
+  __aegis_input_mode = "__AEGIS_INPUT_MODE__"
+  __aegis_input_data = Zlib.gunzip(Base64.strict_decode64(__AEGIS_INPUT_DATA__))
+  if __aegis_input_mode == "xor"
+    __aegis_fixed = "\x00".b * __aegis_input_data.bytesize
+    __aegis_prev = 0
+    __aegis_index = 0
+    __aegis_input_data.each_byte do |__aegis_byte|
+      __aegis_prev ^= __aegis_byte
+      __aegis_fixed.setbyte(__aegis_index, __aegis_prev)
+      __aegis_index += 1
+    end
+    __aegis_input_data = __aegis_fixed
+  elsif __aegis_input_mode == "delta"
+    __aegis_fixed = "\x00".b * __aegis_input_data.bytesize
+    __aegis_prev = 0
+    __aegis_index = 0
+    __aegis_input_data.each_byte do |__aegis_byte|
+      __aegis_prev = (__aegis_prev + __aegis_byte) & 255
+      __aegis_fixed.setbyte(__aegis_index, __aegis_prev)
+      __aegis_index += 1
+    end
+    __aegis_input_data = __aegis_fixed
+  end
+  File.binwrite(File.join(Dir.pwd, __aegis_input_name), __aegis_input_data)
+end
 Aegis9Files.instance_variable_set(:@base, Dir.pwd)
 Aegis9Files.instance_variable_set(:@before, Aegis9Files.scan(Dir.pwd))
 at_exit { Aegis9Files.dump }
 '''
 
 
-def _wrap_ruby(code: str, token: str) -> str:
-    return _RUBY_PREFIX.replace("__AEGIS_TOKEN__", token) + "\n" + code
+def _wrap_ruby(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
+    prefix = _fill_input(
+        _RUBY_PREFIX, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
+    return prefix + "\n" + code
 
 
 _PERL_PREFIX = r'''
@@ -312,6 +413,41 @@ BEGIN {
         }
         return pack("C*", @out);
     };
+    our %__aegis_b64map = ();
+    {
+        my @__aegis_abc = split //, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for my $__aegis_i (0 .. $#__aegis_abc) {
+            $__aegis_b64map{$__aegis_abc[$__aegis_i]} = $__aegis_i;
+        }
+    }
+    our $__aegis_unb64 = sub {
+        my ($__aegis_text) = @_;
+        $__aegis_text =~ s/[^A-Za-z0-9+\/]//g;
+        my $__aegis_out = "";
+        my $__aegis_len = length($__aegis_text);
+        my $__aegis_pos = 0;
+        while ($__aegis_pos < $__aegis_len) {
+            my $__aegis_a = $__aegis_b64map{substr($__aegis_text, $__aegis_pos, 1)} // 0;
+            my $__aegis_b = $__aegis_b64map{substr($__aegis_text, $__aegis_pos + 1, 1)} // 0;
+            my $__aegis_c = $__aegis_pos + 2 < $__aegis_len ? ($__aegis_b64map{substr($__aegis_text, $__aegis_pos + 2, 1)} // 0) : 0;
+            my $__aegis_d = $__aegis_pos + 3 < $__aegis_len ? ($__aegis_b64map{substr($__aegis_text, $__aegis_pos + 3, 1)} // 0) : 0;
+            $__aegis_out .= chr(($__aegis_a << 2) | ($__aegis_b >> 4));
+            $__aegis_out .= chr((($__aegis_b & 15) << 4) | ($__aegis_c >> 2)) if $__aegis_pos + 2 < $__aegis_len;
+            $__aegis_out .= chr((($__aegis_c & 3) << 6) | $__aegis_d) if $__aegis_pos + 3 < $__aegis_len;
+            $__aegis_pos += 4;
+        }
+        return $__aegis_out;
+    };
+    our $__aegis_gunzip_data = sub {
+        my ($__aegis_data) = @_;
+        my $__aegis_tmp = "/tmp/__aegis_gu_" . $$ . "_" . (++$__aegis_tmp_seq);
+        open(my $__aegis_fh, ">:raw", $__aegis_tmp) or return "";
+        print $__aegis_fh $__aegis_data;
+        close($__aegis_fh);
+        my $__aegis_out = `/usr/bin/gzip -d -c '$__aegis_tmp' 2>/dev/null`;
+        unlink $__aegis_tmp;
+        return defined $__aegis_out ? $__aegis_out : "";
+    };
     our $__aegis_scan = sub {
         my @out;
         my $prefix = $__aegis_base;
@@ -336,6 +472,30 @@ BEGIN {
         }
         return [ sort @out ];
     };
+    {
+        my $__aegis_in_name = $__aegis_unb64->("__AEGIS_INPUT_NAME__");
+        if (length($__aegis_in_name) > 0) {
+            my $__aegis_in_mode = "__AEGIS_INPUT_MODE__";
+            my $__aegis_in_data = $__aegis_gunzip_data->($__aegis_unb64->(__AEGIS_INPUT_DATA__));
+            if ($__aegis_in_mode eq "xor") {
+                my @__aegis_bytes = unpack("C*", $__aegis_in_data);
+                my @__aegis_fixed;
+                my $__aegis_prev = 0;
+                for my $__aegis_v (@__aegis_bytes) { $__aegis_prev ^= $__aegis_v; push @__aegis_fixed, $__aegis_prev; }
+                $__aegis_in_data = pack("C*", @__aegis_fixed);
+            } elsif ($__aegis_in_mode eq "delta") {
+                my @__aegis_bytes = unpack("C*", $__aegis_in_data);
+                my @__aegis_fixed;
+                my $__aegis_prev = 0;
+                for my $__aegis_v (@__aegis_bytes) { $__aegis_prev = ($__aegis_prev + $__aegis_v) & 255; push @__aegis_fixed, $__aegis_prev; }
+                $__aegis_in_data = pack("C*", @__aegis_fixed);
+            }
+            if (open(my $__aegis_out, ">:raw", $__aegis_base . "/" . $__aegis_in_name)) {
+                print $__aegis_out $__aegis_in_data;
+                close($__aegis_out);
+            }
+        }
+    }
     @__aegis_before = @{ $__aegis_scan->() };
 }
 END {
@@ -404,8 +564,17 @@ END {
 '''
 
 
-def _wrap_perl(code: str, token: str) -> str:
-    return _PERL_PREFIX.replace("__AEGIS_TOKEN__", token) + "\n" + code
+def _wrap_perl(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
+    prefix = _fill_input(
+        _PERL_PREFIX, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
+    return prefix + "\n" + code
 
 
 _PHP_HARNESS = r'''
@@ -458,6 +627,29 @@ class Aegis9Files {
     }
     public static function start() {
         self::$base = getcwd();
+        $inputName = base64_decode('__AEGIS_INPUT_NAME__');
+        if ($inputName !== false && $inputName !== '') {
+            $inputMode = '__AEGIS_INPUT_MODE__';
+            $inputData = @gzdecode(base64_decode(__AEGIS_INPUT_DATA__));
+            if ($inputData !== false) {
+                if ($inputMode === 'xor') {
+                    $inputLength = strlen($inputData);
+                    $inputPrev = 0;
+                    for ($inputIndex = 0; $inputIndex < $inputLength; $inputIndex++) {
+                        $inputPrev ^= ord($inputData[$inputIndex]);
+                        $inputData[$inputIndex] = chr($inputPrev);
+                    }
+                } elseif ($inputMode === 'delta') {
+                    $inputLength = strlen($inputData);
+                    $inputPrev = 0;
+                    for ($inputIndex = 0; $inputIndex < $inputLength; $inputIndex++) {
+                        $inputPrev = ($inputPrev + ord($inputData[$inputIndex])) & 255;
+                        $inputData[$inputIndex] = chr($inputPrev);
+                    }
+                }
+                @file_put_contents(self::$base . '/' . $inputName, $inputData);
+            }
+        }
         self::$before = self::scan(self::$base);
         register_shutdown_function(array('Aegis9Files', 'dump'));
     }
@@ -523,11 +715,19 @@ Aegis9Files::start();
 _PHP_OPEN_RE = re.compile(r"<\?php", re.IGNORECASE)
 
 
-def _wrap_php(code: str, token: str) -> str:
+def _wrap_php(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     match = _PHP_OPEN_RE.search(code)
     if match is None:
         return code
-    harness = _PHP_HARNESS.replace("__AEGIS_TOKEN__", token)
+    harness = _fill_input(
+        _PHP_HARNESS, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     return code[: match.end()] + harness + code[match.end():]
 
 
@@ -582,6 +782,56 @@ local({
     b <- as.integer(bytes)
     p <- c(0L, b[-n])
     as.raw((b - p) %% 256L)
+  }
+  __aegis_unb64 <- function(text) {
+    alphabet <- c(LETTERS, letters, as.character(0:9), "+", "/")
+    chars <- strsplit(text, "", fixed = TRUE)[[1]]
+    chars <- chars[chars != "="]
+    n <- length(chars)
+    if (n == 0L) return(raw(0))
+    v <- match(chars, alphabet) - 1L
+    groups <- seq.int(1L, n, by = 4L)
+    v0 <- v[groups]
+    g1 <- groups + 1L
+    has1 <- g1 <= n
+    v1 <- integer(length(groups))
+    v1[has1] <- v[g1[has1]]
+    g2 <- groups + 2L
+    has2 <- g2 <= n
+    v2 <- integer(length(groups))
+    v2[has2] <- v[g2[has2]]
+    g3 <- groups + 3L
+    has3 <- g3 <= n
+    v3 <- integer(length(groups))
+    v3[has3] <- v[g3[has3]]
+    out <- integer(length(groups) * 3L)
+    k <- seq.int(1L, length(out), by = 3L)
+    out[k] <- v0 * 4L + v1 %/% 16L
+    out[k + 1L] <- (v1 %% 16L) * 16L + v2 %/% 4L
+    out[k + 2L] <- (v2 %% 4L) * 64L + v3
+    keep <- logical(length(out))
+    keep[k] <- TRUE
+    keep[k + 1L] <- has1
+    keep[k + 2L] <- has2
+    as.raw(out[keep])
+  }
+  __aegis_input_name <- rawToChar(__aegis_unb64("__AEGIS_INPUT_NAME__"))
+  if (nzchar(__aegis_input_name)) {
+    __aegis_input_data <- memDecompress(__aegis_unb64(__AEGIS_INPUT_DATA__), type = "gzip")
+    __aegis_input_mode <- "__AEGIS_INPUT_MODE__"
+    if (__aegis_input_mode == "xor") {
+      __aegis_bytes <- as.integer(__aegis_input_data)
+      __aegis_prev <- 0L
+      for (__aegis_i in seq_along(__aegis_bytes)) {
+        __aegis_prev <- bitwXor(__aegis_prev, __aegis_bytes[__aegis_i])
+        __aegis_bytes[__aegis_i] <- __aegis_prev
+      }
+      __aegis_input_data <- as.raw(__aegis_bytes)
+    } else if (__aegis_input_mode == "delta") {
+      __aegis_bytes <- cumsum(as.integer(__aegis_input_data)) %% 256L
+      __aegis_input_data <- as.raw(__aegis_bytes)
+    }
+    writeBin(__aegis_input_data, file.path(__aegis_base, __aegis_input_name))
   }
   __aegis_before <- __aegis_scan(__aegis_base)
   __aegis_status <- 0L
@@ -659,10 +909,18 @@ local({
 '''
 
 
-def _wrap_r(code: str, token: str) -> str:
+def _wrap_r(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     import json
 
-    source = _R_PREFIX.replace("__AEGIS_TOKEN__", token)
+    source = _fill_input(
+        _R_PREFIX, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     source = source.replace("__aegis", ".aegis")
     return source.replace("__AEGIS_CODE_JSON__", json.dumps(code))
 
@@ -722,6 +980,41 @@ static byte[] __aegis_delta(byte[] __data) {
     }
     return __out;
 }
+static byte[] __aegis_unb64(String __aegis_text) {
+    return java.util.Base64.getDecoder().decode(__aegis_text);
+}
+static void __aegis_input() {
+    String __aegis_name = new String(__aegis_unb64("__AEGIS_INPUT_NAME__"), java.nio.charset.StandardCharsets.UTF_8);
+    if (__aegis_name.isEmpty()) return;
+    try {
+        byte[] __aegis_gz = __aegis_unb64(__AEGIS_INPUT_DATA__);
+        java.io.ByteArrayOutputStream __aegis_out = new java.io.ByteArrayOutputStream();
+        java.util.zip.GZIPInputStream __aegis_in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(__aegis_gz));
+        byte[] __aegis_buf = new byte[8192];
+        int __aegis_read;
+        while ((__aegis_read = __aegis_in.read(__aegis_buf)) > 0) {
+            __aegis_out.write(__aegis_buf, 0, __aegis_read);
+        }
+        __aegis_in.close();
+        byte[] __aegis_data = __aegis_out.toByteArray();
+        String __aegis_mode = "__AEGIS_INPUT_MODE__";
+        int __aegis_prev = 0;
+        if (__aegis_mode.equals("xor")) {
+            for (int __aegis_i = 0; __aegis_i < __aegis_data.length; __aegis_i++) {
+                __aegis_prev ^= (__aegis_data[__aegis_i] & 255);
+                __aegis_data[__aegis_i] = (byte) __aegis_prev;
+            }
+        } else if (__aegis_mode.equals("delta")) {
+            for (int __aegis_i = 0; __aegis_i < __aegis_data.length; __aegis_i++) {
+                __aegis_prev = (__aegis_prev + (__aegis_data[__aegis_i] & 255)) & 255;
+                __aegis_data[__aegis_i] = (byte) __aegis_prev;
+            }
+        }
+        java.nio.file.Files.write(java.nio.file.Paths.get(".").toAbsolutePath().normalize().resolve(__aegis_name), __aegis_data);
+    } catch (Exception __aegis_e) {
+        throw new RuntimeException(__aegis_e);
+    }
+}
 static void __aegis_dump(java.util.List<String> __before) {
     java.nio.file.Path __b = java.nio.file.Paths.get(".").toAbsolutePath().normalize();
     java.util.List<String> __lines = new java.util.ArrayList<>();
@@ -775,6 +1068,7 @@ static void __aegis_dump(java.util.List<String> __before) {
 
 _JAVA_MAIN = r'''
 public static void main(String[] __aegis_args) throws Throwable {
+    __aegis_input();
     java.util.List<String> __aegis_before = __aegis_scan();
     int __aegis_rc = 0;
     try {
@@ -789,14 +1083,22 @@ public static void main(String[] __aegis_args) throws Throwable {
 '''
 
 
-def _wrap_java(code: str, token: str) -> str:
+def _wrap_java(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     match = _JAVA_MAIN_RE.search(code)
     if match is None:
         return code
     call = "__aegis_args" if any(match.group(g) for g in ("p1", "p2", "p3")) else ""
     header = match.group(0).replace("main", "__aegis_user_main", 1)
     block = (
-        _JAVA_HELPERS.replace("__AEGIS_TOKEN__", token)
+        _fill_input(
+            _JAVA_HELPERS, input_name, _java_data(input_data), input_mode
+        ).replace("__AEGIS_TOKEN__", token)
         + _JAVA_MAIN.replace("__AEGIS_CALL__", call)
         + header
     )
@@ -859,6 +1161,35 @@ static byte[] __AegisDelta(byte[] __aegisData) {
     }
     return __aegisOut;
 }
+static byte[] __AegisUnb64(string __aegisText) {
+    return System.Convert.FromBase64String(__aegisText);
+}
+static void __AegisInput() {
+    var __aegisName = System.Text.Encoding.UTF8.GetString(__AegisUnb64("__AEGIS_INPUT_NAME__"));
+    if (__aegisName.Length == 0) return;
+    byte[] __aegisGz = __AegisUnb64(__AEGIS_INPUT_DATA__);
+    byte[] __aegisData;
+    using (var __aegisIn = new System.IO.Compression.GZipStream(new System.IO.MemoryStream(__aegisGz), System.IO.Compression.CompressionMode.Decompress)) {
+        using (var __aegisOut = new System.IO.MemoryStream()) {
+            __aegisIn.CopyTo(__aegisOut);
+            __aegisData = __aegisOut.ToArray();
+        }
+    }
+    string __aegisMode = "__AEGIS_INPUT_MODE__";
+    int __aegisPrev = 0;
+    if (__aegisMode == "xor") {
+        for (int __aegisI = 0; __aegisI < __aegisData.Length; __aegisI++) {
+            __aegisPrev ^= (int)__aegisData[__aegisI];
+            __aegisData[__aegisI] = (byte)__aegisPrev;
+        }
+    } else if (__aegisMode == "delta") {
+        for (int __aegisI = 0; __aegisI < __aegisData.Length; __aegisI++) {
+            __aegisPrev = (__aegisPrev + (int)__aegisData[__aegisI]) & 255;
+            __aegisData[__aegisI] = (byte)__aegisPrev;
+        }
+    }
+    System.IO.File.WriteAllBytes(System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), __aegisName), __aegisData);
+}
 static void __AegisDump(System.Collections.Generic.List<string> __aegisBefore) {
     var __aegisBase = System.IO.Directory.GetCurrentDirectory();
     var __aegisLines = new System.Collections.Generic.List<string>();
@@ -911,6 +1242,7 @@ static void __AegisDump(System.Collections.Generic.List<string> __aegisBefore) {
 
 _CS_MAIN = r'''
 static void Main() {
+    __AegisInput();
     var __aegisBefore = __AegisScan();
     int __aegisRc = 0;
     try {
@@ -925,7 +1257,13 @@ static void Main() {
 '''
 
 
-def _wrap_csharp(code: str, token: str) -> str:
+def _wrap_csharp(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     match = _CS_MAIN_RE.search(code)
     if match is None:
         return code
@@ -934,7 +1272,13 @@ def _wrap_csharp(code: str, token: str) -> str:
     header = match.group(0)
     header = header.replace("Main", "__AegisUserMain", 1)
     main = _CS_MAIN.replace("__AEGIS_CALL__", call).replace("__AEGIS_AWAIT__", await_suffix)
-    block = _CS_HELPERS.replace("__AEGIS_TOKEN__", token) + main + header
+    block = (
+        _fill_input(
+            _CS_HELPERS, input_name, _quoted(input_data), input_mode
+        ).replace("__AEGIS_TOKEN__", token)
+        + main
+        + header
+    )
     return code[: match.start()] + block + code[match.end():]
 
 
@@ -946,6 +1290,7 @@ _GO_IMPORTS = '''import (
 	__aegis_bytes "bytes"
 	__aegis_gzip "compress/gzip"
 	__aegis_fs "io/fs"
+	__aegis_io "io"
 	__aegis_os "os"
 	__aegis_filepath "path/filepath"
 	__aegis_sort "sort"
@@ -1084,7 +1429,46 @@ func __aegisDump(__aegisBefore map[string]bool) {
 	}
 }
 
+func __aegisInput() {
+	__aegisNameBytes, __aegisErr := __aegis_base64.StdEncoding.DecodeString("__AEGIS_INPUT_NAME__")
+	if __aegisErr != nil || len(__aegisNameBytes) == 0 {
+		return
+	}
+	__aegisName := string(__aegisNameBytes)
+	__aegisGz, __aegisErr := __aegis_base64.StdEncoding.DecodeString(__AEGIS_INPUT_DATA__)
+	if __aegisErr != nil {
+		return
+	}
+	__aegisReader, __aegisErr := __aegis_gzip.NewReader(__aegis_bytes.NewReader(__aegisGz))
+	if __aegisErr != nil {
+		return
+	}
+	__aegisData, __aegisErr := __aegis_io.ReadAll(__aegisReader)
+	__aegisReader.Close()
+	if __aegisErr != nil {
+		return
+	}
+	if "__AEGIS_INPUT_MODE__" == "xor" {
+		var __aegisPrev byte
+		for __aegisI := range __aegisData {
+			__aegisPrev ^= __aegisData[__aegisI]
+			__aegisData[__aegisI] = __aegisPrev
+		}
+	} else if "__AEGIS_INPUT_MODE__" == "delta" {
+		var __aegisPrev byte
+		for __aegisI := range __aegisData {
+			__aegisPrev += __aegisData[__aegisI]
+			__aegisData[__aegisI] = __aegisPrev
+		}
+	}
+	__aegisBase, __aegisErr := __aegis_os.Getwd()
+	if __aegisErr == nil {
+		__aegis_os.WriteFile(__aegis_filepath.Join(__aegisBase, __aegisName), __aegisData, 0644)
+	}
+}
+
 func main() {
+	__aegisInput()
 	__aegisBefore := __aegisScan()
 	defer __aegisDump(__aegisBefore)
 	__aegisUserMain()
@@ -1092,7 +1476,13 @@ func main() {
 '''
 
 
-def _wrap_go(code: str, token: str) -> str:
+def _wrap_go(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     package = _GO_PACKAGE_RE.search(code)
     main = _GO_MAIN_RE.search(code)
     if package is None or main is None:
@@ -1103,7 +1493,9 @@ def _wrap_go(code: str, token: str) -> str:
         + "func __aegisUserMain()"
         + code[main.end():]
     )
-    harness = _GO_HARNESS.replace("__AEGIS_TOKEN__", token)
+    harness = _fill_input(
+        _GO_HARNESS, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     with_imports = renamed[: package.end()] + _GO_IMPORTS + renamed[package.end():]
     return with_imports + "\n" + harness
 
@@ -1199,6 +1591,96 @@ fn __aegis_delta(__aegis_data: &[u8]) -> Vec<u8> {
     __aegis_out
 }
 
+fn __aegis_unb64(__aegis_text: &str) -> Vec<u8> {
+    fn __aegis_val(__aegis_c: u8) -> u8 {
+        match __aegis_c {
+            b'A'..=b'Z' => __aegis_c - b'A',
+            b'a'..=b'z' => __aegis_c - b'a' + 26,
+            b'0'..=b'9' => __aegis_c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => 64,
+        }
+    }
+    let __aegis_bytes: Vec<u8> = __aegis_text
+        .bytes()
+        .filter(|__aegis_c| __aegis_val(*__aegis_c) < 64)
+        .collect();
+    let mut __aegis_out = Vec::with_capacity(__aegis_bytes.len() / 4 * 3);
+    let mut __aegis_pos = 0;
+    while __aegis_pos + 1 < __aegis_bytes.len() {
+        let __aegis_a = __aegis_val(__aegis_bytes[__aegis_pos]) as u32;
+        let __aegis_b = __aegis_val(__aegis_bytes[__aegis_pos + 1]) as u32;
+        let __aegis_c = if __aegis_pos + 2 < __aegis_bytes.len() {
+            __aegis_val(__aegis_bytes[__aegis_pos + 2]) as u32
+        } else {
+            0
+        };
+        let __aegis_d = if __aegis_pos + 3 < __aegis_bytes.len() {
+            __aegis_val(__aegis_bytes[__aegis_pos + 3]) as u32
+        } else {
+            0
+        };
+        __aegis_out.push(((__aegis_a << 2) | (__aegis_b >> 4)) as u8);
+        if __aegis_pos + 2 < __aegis_bytes.len() {
+            __aegis_out.push((((__aegis_b & 15) << 4) | (__aegis_c >> 2)) as u8);
+        }
+        if __aegis_pos + 3 < __aegis_bytes.len() {
+            __aegis_out.push((((__aegis_c & 3) << 6) | __aegis_d) as u8);
+        }
+        __aegis_pos += 4;
+    }
+    __aegis_out
+}
+
+fn __aegis_gunzip(__aegis_data: &[u8]) -> Option<Vec<u8>> {
+    let __aegis_path = std::env::temp_dir().join(format!("__aegis_in_{}.gz", std::process::id()));
+    if std::fs::write(&__aegis_path, __aegis_data).is_err() {
+        return None;
+    }
+    let __aegis_out = std::process::Command::new("/usr/bin/gzip")
+        .arg("-d")
+        .arg("-c")
+        .arg(&__aegis_path)
+        .output()
+        .ok();
+    let _ = std::fs::remove_file(&__aegis_path);
+    let __aegis_out = __aegis_out?;
+    if !__aegis_out.status.success() {
+        return None;
+    }
+    Some(__aegis_out.stdout)
+}
+
+fn __aegis_input() {
+    let __aegis_name_bytes = __aegis_unb64("__AEGIS_INPUT_NAME__");
+    if __aegis_name_bytes.is_empty() {
+        return;
+    }
+    let __aegis_name = String::from_utf8_lossy(&__aegis_name_bytes).to_string();
+    let __aegis_gz = __aegis_unb64(__AEGIS_INPUT_DATA__);
+    let mut __aegis_data = match __aegis_gunzip(&__aegis_gz) {
+        Some(__aegis_value) => __aegis_value,
+        None => return,
+    };
+    let __aegis_mode = "__AEGIS_INPUT_MODE__";
+    if __aegis_mode == "xor" {
+        let mut __aegis_prev: u8 = 0;
+        for __aegis_byte in __aegis_data.iter_mut() {
+            __aegis_prev ^= *__aegis_byte;
+            *__aegis_byte = __aegis_prev;
+        }
+    } else if __aegis_mode == "delta" {
+        let mut __aegis_prev: u8 = 0;
+        for __aegis_byte in __aegis_data.iter_mut() {
+            __aegis_prev = __aegis_prev.wrapping_add(*__aegis_byte);
+            *__aegis_byte = __aegis_prev;
+        }
+    }
+    let __aegis_base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let _ = std::fs::write(__aegis_base.join(&__aegis_name), &__aegis_data);
+}
+
 fn __aegis_dump(__aegis_before: &[String]) {
     let __aegis_base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let mut __aegis_lines: Vec<String> = Vec::new();
@@ -1273,6 +1755,7 @@ fn __aegis_dump(__aegis_before: &[String]) {
 }
 
 fn main() {
+    __aegis_input();
     let __aegis_base = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let __aegis_before = __aegis_scan(&__aegis_base);
     let __aegis_result = std::panic::catch_unwind(|| {
@@ -1286,7 +1769,13 @@ fn main() {
 '''
 
 
-def _wrap_rust(code: str, token: str) -> str:
+def _wrap_rust(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     main = _RUST_MAIN_RE.search(code)
     if main is None:
         return code
@@ -1296,7 +1785,9 @@ def _wrap_rust(code: str, token: str) -> str:
         + "fn __aegis_user_main()"
         + code[main.end():]
     )
-    harness = _RUST_HARNESS.replace("__AEGIS_TOKEN__", token)
+    harness = _fill_input(
+        _RUST_HARNESS, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     return renamed + "\n" + harness
 
 
@@ -1322,6 +1813,35 @@ fun main(__aegisArgs: Array<String>) {
         __aegisWalk(__aegisBase)
         java.util.Collections.sort(__aegisOut)
         return __aegisOut
+    }
+    val __aegisInputName = String(java.util.Base64.getDecoder().decode("__AEGIS_INPUT_NAME__"), java.nio.charset.StandardCharsets.UTF_8)
+    if (__aegisInputName.isNotEmpty()) {
+        val __aegisInputGz = java.util.Base64.getDecoder().decode(__AEGIS_INPUT_DATA__)
+        val __aegisInputRaw = try {
+            java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(__aegisInputGz)).use { it.readBytes() }
+        } catch (__aegisE: Throwable) {
+            null
+        }
+        if (__aegisInputRaw != null) {
+            val __aegisInputData = __aegisInputRaw
+            if ("__AEGIS_INPUT_MODE__" == "xor") {
+                var __aegisPrev = 0
+                for (__aegisI in __aegisInputData.indices) {
+                    __aegisPrev = __aegisPrev xor (__aegisInputData[__aegisI].toInt() and 255)
+                    __aegisInputData[__aegisI] = __aegisPrev.toByte()
+                }
+            } else if ("__AEGIS_INPUT_MODE__" == "delta") {
+                var __aegisPrev = 0
+                for (__aegisI in __aegisInputData.indices) {
+                    __aegisPrev = (__aegisPrev + (__aegisInputData[__aegisI].toInt() and 255)) and 255
+                    __aegisInputData[__aegisI] = __aegisPrev.toByte()
+                }
+            }
+            try {
+                java.io.File(__aegisBase, __aegisInputName).writeBytes(__aegisInputData)
+            } catch (__aegisE: Throwable) {
+            }
+        }
     }
     val __aegisBefore = __aegisScan()
     var __aegisCode = 0
@@ -1424,16 +1944,22 @@ fun main(__aegisArgs: Array<String>) {
 '''
 
 
-def _wrap_kotlin(code: str, token: str) -> str:
+def _wrap_kotlin(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     match = _KOTLIN_MAIN_RE.search(code)
     if match is None:
         return code
     call = "__aegisArgs" if match.group("params").strip() else ""
     header = match.group(0).replace("main", "__aegisUserMain", 1)
     renamed = code[: match.start()] + header + code[match.end():]
-    harness = _KOTLIN_HARNESS.replace("__AEGIS_TOKEN__", token).replace(
-        "__AEGIS_CALL__", call
-    )
+    harness = _fill_input(
+        _KOTLIN_HARNESS, input_name, _kotlin_data(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token).replace("__AEGIS_CALL__", call)
     return renamed + "\n" + harness
 
 
@@ -1461,6 +1987,39 @@ object Main extends App {
     }
     __aegisWalk(__aegisBase)
     __aegisOut.toList.sorted
+  }
+  val __aegisInputName = new String(java.util.Base64.getDecoder.decode("__AEGIS_INPUT_NAME__"), java.nio.charset.StandardCharsets.UTF_8)
+  if (__aegisInputName.nonEmpty) {
+    val __aegisInputGz = java.util.Base64.getDecoder.decode(__AEGIS_INPUT_DATA__)
+    val __aegisInputStream = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(__aegisInputGz))
+    val __aegisInputOut = new java.io.ByteArrayOutputStream()
+    val __aegisInputBuf = new Array[Byte](8192)
+    var __aegisInputRead = __aegisInputStream.read(__aegisInputBuf)
+    while (__aegisInputRead > 0) {
+      __aegisInputOut.write(__aegisInputBuf, 0, __aegisInputRead)
+      __aegisInputRead = __aegisInputStream.read(__aegisInputBuf)
+    }
+    __aegisInputStream.close()
+    val __aegisInputData = __aegisInputOut.toByteArray
+    val __aegisInputMode = "__AEGIS_INPUT_MODE__"
+    if (__aegisInputMode == "xor") {
+      var __aegisPrev = 0
+      var __aegisI = 0
+      while (__aegisI < __aegisInputData.length) {
+        __aegisPrev = (__aegisPrev ^ (__aegisInputData(__aegisI) & 0xff)) & 0xff
+        __aegisInputData(__aegisI) = __aegisPrev.toByte
+        __aegisI += 1
+      }
+    } else if (__aegisInputMode == "delta") {
+      var __aegisPrev = 0
+      var __aegisI = 0
+      while (__aegisI < __aegisInputData.length) {
+        __aegisPrev = (__aegisPrev + (__aegisInputData(__aegisI) & 0xff)) & 0xff
+        __aegisInputData(__aegisI) = __aegisPrev.toByte
+        __aegisI += 1
+      }
+    }
+    java.nio.file.Files.write(new java.io.File(__aegisBase, __aegisInputName).toPath, __aegisInputData)
   }
   val __aegisBefore = __aegisScan()
   var __aegisError: Throwable = null
@@ -1573,7 +2132,13 @@ object Main extends App {
 '''
 
 
-def _wrap_scala(code: str, token: str) -> str:
+def _wrap_scala(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     match = _SCALA_MAIN_RE.search(code)
     if match is None:
         return code
@@ -1584,7 +2149,9 @@ def _wrap_scala(code: str, token: str) -> str:
         + "object __aegisUserMain"
         + code[match.end():]
     )
-    harness = _SCALA_HARNESS.replace("__AEGIS_TOKEN__", token)
+    harness = _fill_input(
+        _SCALA_HARNESS, input_name, _scala_data(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     return renamed + "\n" + harness
 
 
@@ -1705,12 +2272,79 @@ func __aegisDump(_ before: [String]) {
         print(lines.joined(separator: "\n"))
     }
 }
+func __aegisUnb64(_ text: String) -> Data {
+    return Data(base64Encoded: text) ?? Data()
+}
+func __aegisGunzipData(_ data: Data) -> Data? {
+    let tmpIn = NSTemporaryDirectory() + "__aegis_in_" + String(ProcessInfo.processInfo.processIdentifier) + ".gz"
+    if (try? data.write(to: URL(fileURLWithPath: tmpIn))) == nil { return nil }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+    process.arguments = ["-d", "-c", tmpIn]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    do {
+        try process.run()
+    } catch {
+        try? FileManager.default.removeItem(atPath: tmpIn)
+        return nil
+    }
+    let out = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    try? FileManager.default.removeItem(atPath: tmpIn)
+    if process.terminationStatus != 0 { return nil }
+    return out
+}
+func __aegisInput() {
+    let nameData = __aegisUnb64("__AEGIS_INPUT_NAME__")
+    if nameData.isEmpty { return }
+    let name = String(data: nameData, encoding: .utf8) ?? ""
+    if name.isEmpty { return }
+    let gz = __aegisUnb64(__AEGIS_INPUT_DATA__)
+    guard var data = __aegisGunzipData(gz) else { return }
+    let mode = "__AEGIS_INPUT_MODE__"
+    if mode == "xor" {
+        let bytes = [UInt8](data)
+        var out = [UInt8](repeating: 0, count: bytes.count)
+        var prev: UInt8 = 0
+        var i = 0
+        while i < bytes.count {
+            prev ^= bytes[i]
+            out[i] = prev
+            i += 1
+        }
+        data = Data(out)
+    } else if mode == "delta" {
+        let bytes = [UInt8](data)
+        var out = [UInt8](repeating: 0, count: bytes.count)
+        var prev: UInt8 = 0
+        var i = 0
+        while i < bytes.count {
+            prev = prev &+ bytes[i]
+            out[i] = prev
+            i += 1
+        }
+        data = Data(out)
+    }
+    let dir = FileManager.default.currentDirectoryPath
+    try? data.write(to: URL(fileURLWithPath: dir + "/" + name))
+}
+__aegisInput()
 let __aegisBefore: [String] = __aegisScan()
 '''
 
 
-def _wrap_swift(code: str, token: str) -> str:
-    prefix = _SWIFT_PREFIX.replace("__AEGIS_TOKEN__", token)
+def _wrap_swift(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
+    prefix = _fill_input(
+        _SWIFT_PREFIX, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     return prefix + "\n" + code + "\n__aegisDump(__aegisBefore)\n"
 
 
@@ -1928,6 +2562,147 @@ static unsigned char *__aegis_delta_data(const unsigned char *data, size_t len) 
     return out;
 }
 
+static unsigned char *__aegis_unb64(const char *text, size_t *out_len) {
+    size_t len = strlen(text);
+    unsigned char *out = (unsigned char *)malloc(len / 4 * 3 + 4);
+    size_t pos = 0;
+    int acc = 0;
+    int bits = 0;
+    size_t i;
+    if (!out) return NULL;
+    for (i = 0; i < len; i++) {
+        int v;
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+') v = 62;
+        else if (c == '/') v = 63;
+        else continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[pos++] = (unsigned char)((acc >> bits) & 255);
+        }
+    }
+    *out_len = pos;
+    return out;
+}
+
+static unsigned char *__aegis_unzip_file(const char *path, size_t *out_len) {
+    char cmd[16384];
+    const char *prefix = "/usr/bin/gzip -d -c '";
+    size_t plen = strlen(prefix);
+    size_t pos = 0;
+    size_t i;
+    FILE *pipe;
+    unsigned char *data = NULL;
+    size_t len = 0;
+    size_t cap = 0;
+    if (plen + 8 >= sizeof(cmd)) return NULL;
+    memcpy(cmd, prefix, plen);
+    pos = plen;
+    for (i = 0; path[i] != '\0'; i++) {
+        if (pos + 8 >= sizeof(cmd)) return NULL;
+        if (path[i] == '\'') {
+            memcpy(cmd + pos, "'\\''", 4);
+            pos += 4;
+        } else {
+            cmd[pos++] = path[i];
+        }
+    }
+    cmd[pos++] = '\'';
+    cmd[pos] = '\0';
+    pipe = popen(cmd, "r");
+    if (!pipe) return NULL;
+    for (;;) {
+        unsigned char chunk[4096];
+        size_t got = fread(chunk, 1, sizeof(chunk), pipe);
+        if (got > 0) {
+            if (len + got > cap) {
+                size_t next = cap ? cap * 2 : 8192;
+                unsigned char *res;
+                while (next < len + got) next *= 2;
+                res = (unsigned char *)realloc(data, next);
+                if (!res) { free(data); pclose(pipe); return NULL; }
+                data = res;
+                cap = next;
+            }
+            memcpy(data + len, chunk, got);
+            len += got;
+            if (len > 8388608) { free(data); pclose(pipe); return NULL; }
+        }
+        if (got < sizeof(chunk)) break;
+    }
+    if (pclose(pipe) != 0) {
+        free(data);
+        return NULL;
+    }
+    *out_len = len;
+    return data;
+}
+
+static unsigned char *__aegis_gunzip_data(const unsigned char *data, size_t len, size_t *out_len) {
+    char path[128];
+    FILE *f;
+    unsigned char *out;
+    snprintf(path, sizeof(path), "/tmp/__aegis_in_%ld_%d.gz", (long)getpid(), ++__aegis_tmp_seq);
+    f = fopen(path, "wb");
+    if (!f) return NULL;
+    if (len > 0 && fwrite(data, 1, len, f) != len) {
+        fclose(f);
+        remove(path);
+        return NULL;
+    }
+    fclose(f);
+    out = __aegis_unzip_file(path, out_len);
+    remove(path);
+    return out;
+}
+
+static void __aegis_input(void) {
+    size_t name_len = 0;
+    size_t gz_len = 0;
+    size_t data_len = 0;
+    unsigned char *name_bytes;
+    unsigned char *gz;
+    unsigned char *data;
+    char name[512];
+    char base[4096];
+    char path[4608];
+    const char *mode = "__AEGIS_INPUT_MODE__";
+    FILE *f;
+    size_t i;
+    name_bytes = __aegis_unb64("__AEGIS_INPUT_NAME__", &name_len);
+    if (!name_bytes) return;
+    if (name_len == 0 || name_len >= sizeof(name)) { free(name_bytes); return; }
+    memcpy(name, name_bytes, name_len);
+    name[name_len] = '\0';
+    free(name_bytes);
+    gz = __aegis_unb64(__AEGIS_INPUT_DATA__, &gz_len);
+    if (!gz) return;
+    data = __aegis_gunzip_data(gz, gz_len, &data_len);
+    free(gz);
+    if (!data) return;
+    if (strcmp(mode, "xor") == 0) {
+        int prev = 0;
+        for (i = 0; i < data_len; i++) { prev ^= data[i]; data[i] = (unsigned char)prev; }
+    } else if (strcmp(mode, "delta") == 0) {
+        int prev = 0;
+        for (i = 0; i < data_len; i++) { prev = (prev + data[i]) & 255; data[i] = (unsigned char)prev; }
+    }
+    if (getcwd(base, sizeof(base))) {
+        snprintf(path, sizeof(path), "%s/%s", base, name);
+        f = fopen(path, "wb");
+        if (f) {
+            if (data_len > 0) fwrite(data, 1, data_len, f);
+            fclose(f);
+        }
+    }
+    free(data);
+}
+
 static void __aegis_dump(void) {
     struct __aegis_names after = __aegis_scan();
     char *lines = NULL;
@@ -2064,17 +2839,26 @@ static void __aegis_dump(void) {
 _CC_MAIN_RE = re.compile(r"\bmain\s*\(([^)]*)\)")
 
 
-def _wrap_cc(code: str, token: str) -> str:
+def _wrap_cc(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     match = _CC_MAIN_RE.search(code)
     if match is None:
         return code
     params = match.group(1).strip()
     call = "" if params in ("", "void") else "argc, argv"
-    harness = _CC_HARNESS.replace("__AEGIS_TOKEN__", token)
+    harness = _fill_input(
+        _CC_HARNESS, input_name, _quoted(input_data), input_mode
+    ).replace("__AEGIS_TOKEN__", token)
     epilogue = (
         "\nint main(int argc, char **argv) {\n"
         "    (void)argc;\n"
         "    (void)argv;\n"
+        "    __aegis_input();\n"
         "    __aegis_before = __aegis_scan();\n"
         "    int __aegis_rc = __aegis_user_main(" + call + ");\n"
         "    __aegis_dump();\n"
@@ -2111,17 +2895,27 @@ _WRAPPERS = {
 }
 
 
-def wrap_source(language: str, code: str, token: str) -> str:
+def wrap_source(
+    language: str,
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     """Wrap user code so new files are printed as marker lines.
 
-    Returns the code unchanged when the language has no wrapper or when the
-    code shape is not recognized.
+    The input_name, input_data and input_mode values describe an optional
+    file to put in the working folder before user code runs. input_name and
+    input_data are base64 text; input_data is gzip-compressed and may use
+    the xor or delta byte filter. Returns the code unchanged when the
+    language has no wrapper or when the code shape is not recognized.
     """
     wrapper = _WRAPPERS.get(language)
     if wrapper is None:
         return code
     try:
-        return wrapper(code, token)
+        return wrapper(code, token, input_name, input_data, input_mode)
     except Exception:
         return code
 

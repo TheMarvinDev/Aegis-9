@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import gzip
 import json
 import secrets
 import zlib
@@ -26,6 +27,8 @@ DEFAULT_SANDBOX_API_KEY = "guest"
 POLL_INTERVAL_SECONDS = 0.7
 RESULT_MAX_CHARS = 1900
 MAX_UNPACKED_FILE_BYTES = 1024 * 1024
+SANDBOX_INPUT_MAX_BYTES = 1024 * 1024
+MAX_SOURCE_CHARS = 100000
 
 # Slash command choice value -> (sandbox language ID, display label)
 SANDBOX_LANGUAGES: dict[str, tuple[str, str]] = {
@@ -74,6 +77,7 @@ class SandboxResult:
     exit_code: int | None = None
     result: str = ""
     files: tuple[SandboxFile, ...] = ()
+    input_name: str = ""
 
 
 # Runs the user's Python code as __main__, then prints new files created in
@@ -93,6 +97,27 @@ _AEGIS_MAX_OUTPUT = 10000
 _AEGIS_MAX_FILES = 5
 _AEGIS_MAX_BYTES = 63 * 1024
 _AEGIS_MAX_RAW = 1024 * 1024
+
+_aegis_input_name = base64.b64decode("__AEGIS_INPUT_NAME__").decode("utf-8")
+if _aegis_input_name:
+    _aegis_input_mode = "__AEGIS_INPUT_MODE__"
+    _aegis_input_data = gzip.decompress(base64.b64decode(__AEGIS_INPUT_DATA__))
+    if _aegis_input_mode == "xor":
+        _aegis_fixed = bytearray(len(_aegis_input_data))
+        _aegis_prev = 0
+        for _aegis_index, _aegis_byte in enumerate(_aegis_input_data):
+            _aegis_prev ^= _aegis_byte
+            _aegis_fixed[_aegis_index] = _aegis_prev
+        _aegis_input_data = bytes(_aegis_fixed)
+    elif _aegis_input_mode == "delta":
+        _aegis_fixed = bytearray(len(_aegis_input_data))
+        _aegis_prev = 0
+        for _aegis_index, _aegis_byte in enumerate(_aegis_input_data):
+            _aegis_prev = (_aegis_prev + _aegis_byte) & 255
+            _aegis_fixed[_aegis_index] = _aegis_prev
+        _aegis_input_data = bytes(_aegis_fixed)
+    with open(_aegis_input_name, "wb") as _aegis_handle:
+        _aegis_handle.write(_aegis_input_data)
 
 _aegis_before = set()
 for _aegis_root, _aegis_dirs, _aegis_names in os.walk(_AEGIS_CWD):
@@ -221,9 +246,39 @@ sys.exit(_aegis_status)
 '''
 
 
-def _wrap_python(code: str, token: str) -> str:
+def _wrap_python(
+    code: str,
+    token: str,
+    input_name: str = "",
+    input_data: str = "",
+    input_mode: str = "raw",
+) -> str:
     source = _PYTHON_HARNESS.replace("__AEGIS_TOKEN__", token)
+    source = (
+        source.replace("__AEGIS_INPUT_NAME__", input_name)
+        .replace("__AEGIS_INPUT_DATA__", '"' + input_data + '"')
+        .replace("__AEGIS_INPUT_MODE__", input_mode)
+    )
     return source.replace("__AEGIS_CODE_JSON__", json.dumps(code))
+
+
+def _encode_filter(data: bytes, mode: str) -> bytes:
+    """Apply the XOR or delta filter used before gzip."""
+    if mode == "xor":
+        out = bytearray(len(data))
+        prev = 0
+        for index, byte in enumerate(data):
+            out[index] = byte ^ prev
+            prev = byte
+        return bytes(out)
+    if mode == "delta":
+        out = bytearray(len(data))
+        prev = 0
+        for index, byte in enumerate(data):
+            out[index] = (byte - prev) & 255
+            prev = byte
+        return bytes(out)
+    return data
 
 
 def _unpack(data: bytes) -> bytes | None:
@@ -346,17 +401,61 @@ class SandboxClient:
         self.api_key = api_key or DEFAULT_SANDBOX_API_KEY
         self.timeout = timeout
 
-    async def run(self, language: str, code: str, stdin: str = "") -> SandboxResult:
+    async def run(
+        self,
+        language: str,
+        code: str,
+        stdin: str = "",
+        input_file: SandboxFile | None = None,
+    ) -> SandboxResult:
         if language not in SANDBOX_LANGUAGES:
             raise SandboxError("This language is not supported in the sandbox.")
         if not code.strip():
             raise SandboxError("There is no code to run.")
         api_language, label = SANDBOX_LANGUAGES[language]
+        input_name_b64 = ""
+        input_data_b64 = ""
+        input_mode = "raw"
+        if input_file is not None:
+            data = input_file.content
+            if len(data) > SANDBOX_INPUT_MAX_BYTES:
+                raise SandboxError(
+                    "The file is too large for the sandbox. The limit is 1 MiB."
+                )
+            best: tuple[str, bytes] | None = None
+            for mode, candidate in (
+                ("raw", data),
+                ("xor", _encode_filter(data, "xor")),
+                ("delta", _encode_filter(data, "delta")),
+            ):
+                packed = gzip.compress(candidate, compresslevel=9)
+                if best is None or len(packed) < len(best[1]):
+                    best = (mode, packed)
+            if best is None:
+                raise SandboxError("Could not prepare the attached file.")
+            input_mode, packed = best
+            input_name_b64 = base64.b64encode(
+                input_file.filename.encode("utf-8")
+            ).decode("ascii")
+            input_data_b64 = base64.b64encode(packed).decode("ascii")
         token = secrets.token_hex(12)
         if language == "python":
-            source = _wrap_python(code, token)
+            source = _wrap_python(
+                code, token, input_name_b64, input_data_b64, input_mode
+            )
         else:
-            source = wrap_source(language, code, token)
+            source = wrap_source(
+                language,
+                code,
+                token,
+                input_name_b64,
+                input_data_b64,
+                input_mode,
+            )
+        if input_file is not None and len(source) > MAX_SOURCE_CHARS:
+            raise SandboxError(
+                "The file is too large to send to the sandbox. Try a smaller file."
+            )
 
         form = {
             "source_code": source,
@@ -409,6 +508,7 @@ class SandboxClient:
             exit_code=_to_int(details.get("exit_code")),
             result=_text(details.get("result")),
             files=files,
+            input_name=input_file.filename if input_file is not None else "",
         )
 
     async def _wait(self, session: aiohttp.ClientSession, run_id: str) -> bool:
@@ -506,7 +606,16 @@ def _files_note(files: tuple[SandboxFile, ...]) -> str:
 def format_result(result: SandboxResult, limit: int = RESULT_MAX_CHARS) -> str:
     """Turn a sandbox result into a short Discord message."""
     label = result.language
-    note = _files_note(result.files)
+    notes = []
+    if result.input_name:
+        name = result.input_name.replace("`", "'")
+        if len(name) > 60:
+            name = "..." + name[-57:]
+        notes.append(f"**Input file in the working folder:** `{name}`")
+    files_note = _files_note(result.files)
+    if files_note:
+        notes.append(files_note)
+    note = "\n".join(notes)
     body_limit = limit - (len(note) + 2) if note else limit
 
     def finish(text: str) -> str:
