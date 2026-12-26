@@ -11,7 +11,7 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 | Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
 | `/forget` | Clears the stored chat memory for the current channel. Your message is only visible to you. |
-| `/sandbox language:<lang> code:<code>` | Runs a short code snippet in a remote sandbox and shows the output. |
+| `/sandbox language:<lang> code:<code> [stdin] [file]` | Runs a short code snippet in a remote sandbox and shows the output. You can also attach an input file. |
 | `/bottalk state:<on or off>` | Owner only (Marvin). Turns bot talk on or off for the current channel. |
 | `!bottalk on` or `!bottalk off` | The same as `/bottalk`, as a text command. Owner only. |
 
@@ -45,12 +45,15 @@ The bot can run short code snippets in a remote sandbox. Use the `/sandbox` comm
 - `language`: the programming language. Choices are Python 3, JavaScript, Java, C, C++, C#, Ruby, PHP, Go, Rust, Kotlin, Swift, Scala, Perl and R.
 - `code`: the code to run.
 - `stdin` (optional): input text the program reads from standard input.
+- `file` (optional): a file to put in the working folder before your code runs. Your code opens it by its file name. The answer shows which input file name was used.
 
 The answer shows the exit code and the program output, or the error message. Long output is shortened to fit one Discord message. Code that runs too long stops with a timeout.
 
 When code creates new files in its working folder, the bot sends them as Discord file attachments, in all 15 languages. It can attach up to 5 files per run. Up to 63 KiB in total is sent as is. Bigger files are compressed first: the bot tries gzip on the raw bytes, on XOR-filtered bytes (each byte XORed with the byte before it) and on delta-filtered bytes (each byte minus the byte before it). If the smallest compressed result fits in the 63 KiB limit, the bot unpacks it and attaches the original file. Files over 1 MiB are not attached. Files that do not fit after compression show a `... was not attached: files are too large` note in the output. Files saved outside the working folder are not captured. Programs that stop immediately with a hard exit or crash before the code finishes may not attach their files. Very large text output can also push the file data out of the sandbox answer.
 
-By default the bot sends the code to the public paiza.io API with the free guest key. paiza.io is a third-party service, so do not put secrets or private data in sandbox code. Set `SANDBOX_API_KEY` to use your own paiza.io key if the guest key is too busy. The model cannot start sandbox runs by itself; people start them with `/sandbox`.
+The bot sends the input file inside the sandbox code, so paiza.io sees it. The file is compressed with gzip, after trying no filter, an XOR filter and a delta filter, and the smallest result is used. The sandbox code limit is 100,000 characters, so a file that stays too large after compression is not accepted and the bot shows a `too large` error instead. Input files over 1 MiB are not accepted. Input files and files the code creates count as separate things: the input file is not attached back to the answer.
+
+By default the bot sends the code to the public paiza.io API with the free guest key. paiza.io is a third-party service, so do not put secrets or private data in sandbox code or input files. Set `SANDBOX_API_KEY` to use your own paiza.io key if the guest key is too busy. The model cannot start sandbox runs by itself; people start them with `/sandbox`.
 
 ## Web interface
 
@@ -197,7 +200,7 @@ On a host such as Railway, set the start command to `python main.py` and add the
 ```text
 main.py             Discord client, /ask, /forget, /sandbox and /bottalk commands, chat replies
 qwen.py             Qwen API client
-sandbox.py          Remote code sandbox client and result formatting
+sandbox.py          Remote code sandbox client, input files and result formatting
 sandbox_files.py    Per-language wrappers that collect files created by /sandbox code
 config.py           Environment variable loading and checks
 formatting.py       Long answer splitting for Discord messages

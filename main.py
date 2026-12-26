@@ -23,7 +23,14 @@ from config import (
 from formatting import split_message
 from memory import MemoryStore
 from qwen import QwenClient, QwenError
-from sandbox import SANDBOX_LANGUAGES, SandboxClient, SandboxError, format_result
+from sandbox import (
+    SANDBOX_INPUT_MAX_BYTES,
+    SANDBOX_LANGUAGES,
+    SandboxClient,
+    SandboxError,
+    SandboxFile,
+    format_result,
+)
 
 log = logging.getLogger("aegis9")
 
@@ -182,6 +189,7 @@ class AegisClient(discord.Client):
             language="Programming language",
             code="The code to run",
             stdin="Optional input text the program reads",
+            file="Optional file to put in the sandbox working folder",
         )
         @app_commands.choices(
             language=[
@@ -194,11 +202,18 @@ class AegisClient(discord.Client):
             language: app_commands.Choice[str],
             code: app_commands.Range[str, 1, SANDBOX_CODE_MAX_LENGTH],
             stdin: str = "",
+            file: discord.Attachment | None = None,
         ) -> None:
             code = code.strip()
             if not code:
                 await interaction.response.send_message(
                     "Give me some code to run.", ephemeral=True
+                )
+                return
+            if file is not None and file.size > SANDBOX_INPUT_MAX_BYTES:
+                await interaction.response.send_message(
+                    "That file is too large for the sandbox. The limit is 1 MiB.",
+                    ephemeral=True,
                 )
                 return
 
@@ -208,11 +223,34 @@ class AegisClient(discord.Client):
                 log.exception("Could not acknowledge /sandbox")
                 return
 
+            input_file = None
+            if file is not None:
+                try:
+                    content = await file.read()
+                except discord.HTTPException:
+                    log.exception("Could not download the /sandbox input file")
+                    await self._edit_reply(
+                        interaction,
+                        "I could not download the attached file. Try again.",
+                    )
+                    return
+                if len(content) > SANDBOX_INPUT_MAX_BYTES:
+                    await self._edit_reply(
+                        interaction,
+                        "That file is too large for the sandbox. The limit is 1 MiB.",
+                    )
+                    return
+                input_file = SandboxFile(
+                    filename=safe_attachment_name(file.filename, set()),
+                    content=content,
+                )
+
             try:
                 result = await self.sandbox.run(
                     language.value,
                     code,
                     stdin=(stdin or "").strip()[:SANDBOX_STDIN_MAX_LENGTH],
+                    input_file=input_file,
                 )
             except SandboxError as error:
                 log.error(
