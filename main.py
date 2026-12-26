@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 import sys
@@ -49,6 +50,29 @@ def user_message_for(error: QwenError) -> str:
     if status >= 500:
         return "The model API is unavailable right now. Try again in a moment."
     return f"The model API returned an error (HTTP {status}). Check the bot logs."
+
+
+def safe_attachment_name(name: str, used: set[str]) -> str:
+    """Make a sandbox file name safe to add as a Discord attachment."""
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    base = re.sub(r'[\x00-\x1f\x7f:*?"<>|]', "_", base).strip(" .") or "file"
+    if len(base) > 80:
+        stem, dot, ext = base.rpartition(".")
+        if dot and 0 < len(ext) <= 10:
+            base = stem[: 80 - len(ext) - 1] + "." + ext
+        else:
+            base = base[:80]
+    candidate = base
+    counter = 1
+    while candidate.lower() in used:
+        counter += 1
+        stem, dot, ext = base.rpartition(".")
+        if dot and 0 < len(ext) <= 10:
+            candidate = f"{stem[:60]}-{counter}.{ext}"
+        else:
+            candidate = f"{base[:60]}-{counter}"
+    used.add(candidate.lower())
+    return candidate
 
 
 class AegisClient(discord.Client):
@@ -210,7 +234,20 @@ class AegisClient(discord.Client):
                 chunks = split_message(format_result(result))
                 if not chunks:
                     chunks = ["(The sandbox returned no output.)"]
-                await interaction.edit_original_response(content=chunks[0])
+                used_names: set[str] = set()
+                attachments = [
+                    discord.File(
+                        io.BytesIO(item.content),
+                        filename=safe_attachment_name(item.filename, used_names),
+                    )
+                    for item in result.files
+                ]
+                if attachments:
+                    await interaction.edit_original_response(
+                        content=chunks[0], attachments=attachments
+                    )
+                else:
+                    await interaction.edit_original_response(content=chunks[0])
                 for chunk in chunks[1:]:
                     await interaction.followup.send(chunk)
             except discord.HTTPException:

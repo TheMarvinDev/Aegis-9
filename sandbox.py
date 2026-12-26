@@ -1,13 +1,18 @@
 """Run short code snippets in a remote code sandbox.
 
 The default provider is the public paiza.io API with the free guest key.
-It needs no account and no API key.
+It needs no account and no API key. Python runs use a small wrapper that
+returns new files created in the working folder, so the bot can attach
+them to its Discord answer.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +52,16 @@ class SandboxError(Exception):
 
 
 @dataclass(frozen=True)
+class SandboxFile:
+    filename: str
+    content: bytes
+
+    @property
+    def size(self) -> int:
+        return len(self.content)
+
+
+@dataclass(frozen=True)
 class SandboxResult:
     language: str
     stdout: str = ""
@@ -54,6 +69,150 @@ class SandboxResult:
     build_stderr: str = ""
     exit_code: int | None = None
     result: str = ""
+    files: tuple[SandboxFile, ...] = ()
+
+
+# Runs the user's Python code as __main__, then prints new files created in
+# the working folder as base64 lines with a random token. The sandbox returns
+# at most 100,000 characters of stdout, so the text is capped and files are
+# limited to 63 KiB in total (about 86,000 base64 characters).
+_PYTHON_HARNESS = r'''
+import base64, contextlib, io, os, sys, traceback, types
+
+_AEGIS_CODE = __AEGIS_CODE_JSON__
+_AEGIS_TOKEN = "__AEGIS_TOKEN__"
+_AEGIS_CWD = os.getcwd()
+_AEGIS_MAX_OUTPUT = 10000
+_AEGIS_MAX_FILES = 5
+_AEGIS_MAX_BYTES = 63 * 1024
+
+_aegis_before = set()
+for _aegis_root, _aegis_dirs, _aegis_names in os.walk(_AEGIS_CWD):
+    for _aegis_name in _aegis_names:
+        _aegis_before.add(
+            os.path.relpath(os.path.join(_aegis_root, _aegis_name), _AEGIS_CWD)
+        )
+
+_aegis_out = io.StringIO()
+_aegis_status = 0
+_aegis_module = types.ModuleType("__main__")
+_aegis_module.__file__ = "Main.py"
+sys.modules["__main__"] = _aegis_module
+try:
+    with contextlib.redirect_stdout(_aegis_out):
+        exec(compile(_AEGIS_CODE, "Main.py", "exec"), _aegis_module.__dict__)
+except SystemExit as _aegis_exit:
+    if _aegis_exit.code is None:
+        _aegis_status = 0
+    elif isinstance(_aegis_exit.code, int):
+        _aegis_status = _aegis_exit.code
+    else:
+        print(_aegis_exit.code, file=sys.stderr)
+        _aegis_status = 1
+except BaseException:
+    traceback.print_exc()
+    _aegis_status = 1
+
+try:
+    os.chdir(_AEGIS_CWD)
+except OSError:
+    pass
+
+_aegis_new = []
+for _aegis_root, _aegis_dirs, _aegis_names in os.walk(_AEGIS_CWD):
+    _aegis_dirs[:] = [
+        _aegis_dir
+        for _aegis_dir in _aegis_dirs
+        if not os.path.islink(os.path.join(_aegis_root, _aegis_dir))
+    ]
+    for _aegis_name in sorted(_aegis_names):
+        _aegis_path = os.path.join(_aegis_root, _aegis_name)
+        _aegis_rel = os.path.relpath(_aegis_path, _AEGIS_CWD)
+        if _aegis_rel in _aegis_before:
+            continue
+        if os.path.islink(_aegis_path) or not os.path.isfile(_aegis_path):
+            continue
+        _aegis_new.append(_aegis_rel)
+
+_aegis_notes = []
+_aegis_markers = []
+_aegis_total = 0
+_aegis_count = 0
+for _aegis_rel in sorted(_aegis_new):
+    _aegis_path = os.path.join(_AEGIS_CWD, _aegis_rel)
+    try:
+        _aegis_size = os.path.getsize(_aegis_path)
+    except OSError:
+        continue
+    if _aegis_count >= _AEGIS_MAX_FILES:
+        if len(_aegis_notes) < 5:
+            _aegis_notes.append(
+                "[" + _aegis_rel + " was not attached: too many files]"
+            )
+        continue
+    if (
+        _aegis_size > _AEGIS_MAX_BYTES
+        or _aegis_total + _aegis_size > _AEGIS_MAX_BYTES
+    ):
+        if len(_aegis_notes) < 5:
+            _aegis_notes.append(
+                "[" + _aegis_rel + " was not attached: files are too large]"
+            )
+        continue
+    try:
+        with open(_aegis_path, "rb") as _aegis_handle:
+            _aegis_data = _aegis_handle.read()
+    except OSError:
+        continue
+    _aegis_total += len(_aegis_data)
+    _aegis_count += 1
+    _aegis_name = base64.urlsafe_b64encode(
+        _aegis_rel.encode("utf-8")
+    ).decode("ascii")
+    _aegis_b64 = base64.b64encode(_aegis_data).decode("ascii")
+    _aegis_markers.append(
+        "__AEGIS_FILE_" + _AEGIS_TOKEN + "__ " + _aegis_name + " " + _aegis_b64
+    )
+
+_aegis_text = _aegis_out.getvalue()
+if len(_aegis_text) > _AEGIS_MAX_OUTPUT:
+    _aegis_text = _aegis_text[:_AEGIS_MAX_OUTPUT] + "\n... (output shortened)"
+_aegis_extra = _aegis_notes + _aegis_markers
+if _aegis_extra:
+    if _aegis_text and not _aegis_text.endswith("\n"):
+        _aegis_text += "\n"
+    _aegis_text += "\n".join(_aegis_extra) + "\n"
+sys.stdout.write(_aegis_text)
+sys.stdout.flush()
+sys.exit(_aegis_status)
+'''
+
+
+def _wrap_python(code: str, token: str) -> str:
+    source = _PYTHON_HARNESS.replace("__AEGIS_TOKEN__", token)
+    return source.replace("__AEGIS_CODE_JSON__", json.dumps(code))
+
+
+def _extract_files(stdout: str, token: str) -> tuple[str, list[SandboxFile]]:
+    marker = "__AEGIS_FILE_" + token + "__ "
+    kept: list[str] = []
+    files: list[SandboxFile] = []
+    for line in stdout.split("\n"):
+        line = line.rstrip("\r")
+        if not line.startswith(marker):
+            kept.append(line)
+            continue
+        parts = line[len(marker):].split(" ", 1)
+        if len(parts) != 2:
+            continue
+        try:
+            name = base64.urlsafe_b64decode(parts[0]).decode("utf-8")
+            content = base64.b64decode(parts[1], validate=True)
+        except (ValueError, binascii.Error, UnicodeDecodeError):
+            continue
+        if name:
+            files.append(SandboxFile(filename=name, content=content))
+    return "\n".join(kept), files
 
 
 def _text(value: Any) -> str:
@@ -100,9 +259,11 @@ class SandboxClient:
         if not code.strip():
             raise SandboxError("There is no code to run.")
         api_language, label = SANDBOX_LANGUAGES[language]
+        token = secrets.token_hex(12)
+        source = _wrap_python(code, token) if language == "python" else code
 
         form = {
-            "source_code": code,
+            "source_code": source,
             "language": api_language,
             "api_key": self.api_key,
         }
@@ -141,13 +302,20 @@ class SandboxClient:
                 "The sandbox returned an invalid answer.", str(details)[:300]
             )
 
+        stdout = _text(details.get("stdout"))
+        files: tuple[SandboxFile, ...] = ()
+        if language == "python":
+            stdout, extracted = _extract_files(stdout, token)
+            files = tuple(extracted)
+
         return SandboxResult(
             language=label,
-            stdout=_text(details.get("stdout")),
+            stdout=stdout,
             stderr=_text(details.get("stderr")),
             build_stderr=_text(details.get("build_stderr")),
             exit_code=_to_int(details.get("exit_code")),
             result=_text(details.get("result")),
+            files=files,
         )
 
     async def _wait(self, session: aiohttp.ClientSession, run_id: str) -> bool:
@@ -222,11 +390,37 @@ def _shorten(text: str, budget: int) -> str:
     return text[: budget - len(marker)].rstrip() + marker
 
 
+def _format_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _files_note(files: tuple[SandboxFile, ...]) -> str:
+    if not files:
+        return ""
+    names = []
+    for item in files:
+        name = item.filename.replace("`", "'")
+        if len(name) > 60:
+            name = "..." + name[-57:]
+        names.append(f"`{name}` ({_format_size(item.size)})")
+    return "**Attached files:** " + ", ".join(names)
+
+
 def format_result(result: SandboxResult, limit: int = RESULT_MAX_CHARS) -> str:
     """Turn a sandbox result into a short Discord message."""
     label = result.language
+    note = _files_note(result.files)
+    body_limit = limit - (len(note) + 2) if note else limit
+
+    def finish(text: str) -> str:
+        return text + ("\n\n" + note if note else "")
+
     if result.result == "timeout":
-        return (
+        return finish(
             f"**{label}** timed out\n"
             "The code ran longer than the sandbox time limit. "
             "Try shorter or faster code."
@@ -249,7 +443,7 @@ def format_result(result: SandboxResult, limit: int = RESULT_MAX_CHARS) -> str:
         if result.stderr.strip():
             sections.append(("Error", result.stderr))
         if not sections:
-            return header + "\n(no output)"
+            return finish(header + "\n(no output)")
 
     def build(texts: list[str]) -> str:
         parts = [header]
@@ -260,17 +454,15 @@ def format_result(result: SandboxResult, limit: int = RESULT_MAX_CHARS) -> str:
 
     texts = [text for _, text in sections]
     answer = build(texts)
-    if len(answer) <= limit:
-        return answer
-
-    overhead = len(answer) - sum(len(text.strip("\n")) for text in texts)
-    budget = max(80, (limit - overhead) // len(sections))
-    texts = [_shorten(text, budget) for text in texts]
-    answer = build(texts)
-    if len(answer) > limit:
-        # Last resort: trim the longest text so the code fences stay closed.
-        excess = len(answer) - limit
-        longest = max(range(len(texts)), key=lambda index: len(texts[index]))
-        texts[longest] = texts[longest][: max(20, len(texts[longest]) - excess)]
+    if len(answer) > body_limit:
+        overhead = len(answer) - sum(len(text.strip("\n")) for text in texts)
+        budget = max(80, (body_limit - overhead) // len(sections))
+        texts = [_shorten(text, budget) for text in texts]
         answer = build(texts)
-    return answer
+        if len(answer) > body_limit:
+            # Last resort: trim the longest text so the code fences stay closed.
+            excess = len(answer) - body_limit
+            longest = max(range(len(texts)), key=lambda index: len(texts[index]))
+            texts[longest] = texts[longest][: max(20, len(texts[longest]) - excess)]
+            answer = build(texts)
+    return finish(answer)
