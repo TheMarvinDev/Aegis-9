@@ -8,6 +8,11 @@ export default {
       if (request.method !== 'POST') return json({ error: 'Use POST for /api/chat.' }, 405);
       return handleChat(request, env);
     }
+    if (url.pathname === '/api/config') {
+      if (request.method !== 'GET') return json({ error: 'Use GET for /api/config.' }, 405);
+      // GOOGLE_CLIENT_ID is a public OAuth client ID, not a secret.
+      return json({ googleClientId: cleanEnv(env && env.GOOGLE_CLIENT_ID) });
+    }
     if (url.pathname.startsWith('/api/')) {
       return json({ error: 'API route not found.' }, 404);
     }
