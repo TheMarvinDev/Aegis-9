@@ -6,6 +6,7 @@ import os
 import re
 from dataclasses import dataclass
 from typing import Mapping, Optional
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -16,6 +17,8 @@ DEFAULT_REASONING_EFFORT = "none"
 REASONING_EFFORTS = ("none", "low", "medium", "high")
 DEFAULT_MEMORY_DB_PATH = "aegis9_memory.db"
 DEFAULT_MEMORY_MAX_CHARS = 12000
+DEFAULT_SANDBOX_URL = "https://api.paiza.io"
+DEFAULT_SANDBOX_API_KEY = "guest"
 
 # The bot owner is fixed to Marvin. Only the owner can change bot talk.
 OWNER_ID = 1532013096783057010
@@ -38,6 +41,8 @@ class Config:
     qwen_reasoning_effort: str
     memory_db_path: str
     memory_max_chars: int
+    sandbox_url: str
+    sandbox_api_key: str
 
 
 def _value(env: Mapping[str, str], name: str) -> str:
@@ -58,8 +63,6 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
 
     base_url = (_value(env, "QWEN_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     try:
-        from urllib.parse import urlparse
-
         parsed = urlparse(base_url)
     except ValueError:
         parsed = None
@@ -69,6 +72,18 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         )
     if parsed.scheme not in ("http", "https"):
         raise ConfigError("QWEN_BASE_URL must start with http:// or https://.")
+
+    sandbox_url = (_value(env, "SANDBOX_URL") or DEFAULT_SANDBOX_URL).rstrip("/")
+    try:
+        sandbox_parsed = urlparse(sandbox_url)
+    except ValueError:
+        sandbox_parsed = None
+    if sandbox_parsed is None or not sandbox_parsed.scheme or not sandbox_parsed.netloc:
+        raise ConfigError(
+            "SANDBOX_URL must be a valid URL, such as https://api.paiza.io."
+        )
+    if sandbox_parsed.scheme not in ("http", "https"):
+        raise ConfigError("SANDBOX_URL must start with http:// or https://.")
 
     raw_max_tokens = _value(env, "QWEN_MAX_TOKENS")
     if raw_max_tokens:
@@ -115,4 +130,6 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         qwen_reasoning_effort=reasoning_effort,
         memory_db_path=_value(env, "MEMORY_DB_PATH") or DEFAULT_MEMORY_DB_PATH,
         memory_max_chars=memory_max_chars,
+        sandbox_url=sandbox_url,
+        sandbox_api_key=_value(env, "SANDBOX_API_KEY") or DEFAULT_SANDBOX_API_KEY,
     )

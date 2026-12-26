@@ -11,6 +11,7 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 | Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
 | `/forget` | Clears the stored chat memory for the current channel. Your message is only visible to you. |
+| `/sandbox language:<lang> code:<code>` | Runs a short code snippet in a remote sandbox and shows the output. |
 | `/bottalk state:<on or off>` | Owner only (Marvin). Turns bot talk on or off for the current channel. |
 | `!bottalk on` or `!bottalk off` | The same as `/bottalk`, as a text command. Owner only. |
 
@@ -36,6 +37,18 @@ The bot keeps a chat memory for each channel. It saves every channel message it 
 The model has a finite context window, so each answer uses only the newest stored messages that fit in `MEMORY_MAX_CHARS` characters (12,000 by default). If you run the bot on a host, put `MEMORY_DB_PATH` on a disk that lasts, not on a temporary disk.
 
 Each message the bot reads is sent to the model and uses tokens. Use the bot in channels you can moderate.
+
+## Sandbox
+
+The bot can run short code snippets in a remote sandbox. Use the `/sandbox` command:
+
+- `language`: the programming language. Choices are Python 3, JavaScript, Java, C, C++, C#, Ruby, PHP, Go, Rust, Kotlin, Swift, Scala, Perl and R.
+- `code`: the code to run.
+- `stdin` (optional): input text the program reads from standard input.
+
+The answer shows the exit code and the program output, or the error message. Long output is shortened to fit one Discord message. Code that runs too long stops with a timeout.
+
+By default the bot sends the code to the public paiza.io API with the free guest key. paiza.io is a third-party service, so do not put secrets or private data in sandbox code. Set `SANDBOX_API_KEY` to use your own paiza.io key if the guest key is too busy. The model cannot start sandbox runs by itself; people start them with `/sandbox`.
 
 ## Web interface
 
@@ -157,7 +170,7 @@ Then start the bot:
 python main.py
 ```
 
-The bot logs in and registers `/ask`. The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear. Plain messages work right away in channels the bot can read.
+The bot logs in and registers its slash commands (`/ask`, `/forget`, `/sandbox`, `/bottalk`). The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear. Plain messages work right away in channels the bot can read.
 
 On a host such as Railway, set the start command to `python main.py` and add the same environment variables in the service settings.
 
@@ -174,12 +187,15 @@ On a host such as Railway, set the start command to `python main.py` and add the
 | `DISCORD_GUILD_ID` | No | — | Server ID for instant `/ask` registration. Empty means global. |
 | `MEMORY_DB_PATH` | No | `aegis9_memory.db` | File where the bot keeps chat memory. |
 | `MEMORY_MAX_CHARS` | No | `12000` | Maximum past chat text sent to the model per answer. |
+| `SANDBOX_URL` | No | `https://api.paiza.io` | Code sandbox API base URL for `/sandbox`. |
+| `SANDBOX_API_KEY` | No | `guest` | paiza.io API key for `/sandbox`. The guest key has low rate limits. |
 
 ## Project files
 
 ```text
-main.py             Discord client, /ask, /forget and /bottalk commands, chat replies
+main.py             Discord client, /ask, /forget, /sandbox and /bottalk commands, chat replies
 qwen.py             Qwen API client
+sandbox.py          Remote code sandbox client and result formatting
 config.py           Environment variable loading and checks
 formatting.py       Long answer splitting for Discord messages
 memory.py           Chat memory stored in a local SQLite file
@@ -194,7 +210,7 @@ wrangler.jsonc      Workers Builds and static assets configuration
 assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
 ```
 
-Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py` to syntax-check the source files.
+Run `python -m py_compile main.py qwen.py config.py formatting.py memory.py sandbox.py` to syntax-check the source files.
 
 ## Note about the model
 
