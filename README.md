@@ -48,7 +48,7 @@ The bot can run short code snippets in a remote sandbox. Use the `/sandbox` comm
 
 The answer shows the exit code and the program output, or the error message. Long output is shortened to fit one Discord message. Code that runs too long stops with a timeout.
 
-When code creates new files in its working folder, the bot sends them as Discord file attachments, in all 15 languages. It can attach up to 5 files, 63 KiB in total, per run. Files saved outside the working folder are not captured. Programs that stop immediately with a hard exit or crash before the code finishes may not attach their files. Very large text output can also push the file data out of the sandbox answer.
+When code creates new files in its working folder, the bot sends them as Discord file attachments, in all 15 languages. It can attach up to 5 files per run. Up to 63 KiB in total is sent as is. Bigger files are compressed with gzip first: if the compressed file fits in the 63 KiB limit, the bot unpacks it and attaches the original file. Files over 1 MiB are not attached. Files that do not fit after compression show a `... was not attached: files are too large` note in the output. Files saved outside the working folder are not captured. Programs that stop immediately with a hard exit or crash before the code finishes may not attach their files. Very large text output can also push the file data out of the sandbox answer.
 
 By default the bot sends the code to the public paiza.io API with the free guest key. paiza.io is a third-party service, so do not put secrets or private data in sandbox code. Set `SANDBOX_API_KEY` to use your own paiza.io key if the guest key is too busy. The model cannot start sandbox runs by itself; people start them with `/sandbox`.
 
