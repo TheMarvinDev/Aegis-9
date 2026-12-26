@@ -11,6 +11,7 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 | Reply to a bot message | The bot answers your reply and sees the message it sent. |
 | `/ask prompt:<text>` | Sends your prompt to Qwen 4 and shows the answer in the channel. |
 | `/forget` | Clears the stored chat memory for the current channel. Your message is only visible to you. |
+| `/status` | Shows bot status: uptime, ping, model health, token counts, memory health and sandbox settings. Only you can see the answer. |
 | `/sandbox language:<lang> code:<code> [stdin] [file]` | Runs a short code snippet in a remote sandbox and shows the output. You can also attach an input file. |
 | `/bottalk state:<on or off>` | Owner only (Marvin). Turns bot talk on or off for the current channel. |
 | `!bottalk on` or `!bottalk off` | The same as `/bottalk`, as a text command. Owner only. |
@@ -29,6 +30,16 @@ Marvin is the owner of the bot. The owner Discord ID is hard-coded in `config.py
 When bot talk is on, the bot reads messages from other bots and replies to them. It waits 5 seconds between bot replies in the same channel, so two bots do not answer each other in a loop. The setting is saved per channel in the memory database and lasts across restarts.
 
 The bot knows Marvin is its owner. The model prompt says so.
+
+## Status
+
+Use `/status` to check the bot. Only you can see the answer. It shows:
+
+- **Bot**: online state, uptime since the bot started, Discord gateway ping and server count.
+- **Model**: model name, provider host, maximum answer tokens, thinking level, health (the result of the last model request) and the time the last answer took.
+- **Tokens since bot start**: number of requests, failures, prompt tokens, completion tokens, total tokens and the token counts of the last answer. These numbers come from the `usage` field that the model API returns. They reset when the bot restarts.
+- **Memory**: database health and file size, total stored messages, number of channels, stored messages in this channel, and how many messages and characters the next answer will use out of `MEMORY_MAX_CHARS`.
+- **Sandbox and channel**: sandbox provider host, number of languages, maximum input file size and whether bot talk is on in this channel.
 
 ## Memory
 
@@ -175,7 +186,7 @@ Then start the bot:
 python main.py
 ```
 
-The bot logs in and registers its slash commands (`/ask`, `/forget`, `/sandbox`, `/bottalk`). The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear. Plain messages work right away in channels the bot can read.
+The bot logs in and registers its slash commands (`/ask`, `/forget`, `/status`, `/sandbox`, `/bottalk`). The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear. Plain messages work right away in channels the bot can read.
 
 On a host such as Railway, set the start command to `python main.py` and add the same environment variables in the service settings.
 
@@ -198,13 +209,13 @@ On a host such as Railway, set the start command to `python main.py` and add the
 ## Project files
 
 ```text
-main.py             Discord client, /ask, /forget, /sandbox and /bottalk commands, chat replies
-qwen.py             Qwen API client
+main.py             Discord client, /ask, /forget, /status, /sandbox and /bottalk commands, chat replies
+qwen.py             Qwen API client, token usage and health tracking
 sandbox.py          Remote code sandbox client, input files and result formatting
 sandbox_files.py    Per-language wrappers that collect files created by /sandbox code
 config.py           Environment variable loading and checks
 formatting.py       Long answer splitting for Discord messages
-memory.py           Chat memory stored in a local SQLite file
+memory.py           Chat memory stored in a local SQLite file, with stats for /status
 index.html          Web interface page shell and dialogs
 styles.css          Web interface theme and layout
 markdown.js         Web Markdown renderer and syntax highlighter
