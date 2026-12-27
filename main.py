@@ -253,7 +253,8 @@ class AegisClient(discord.Client):
                 return
             if file is not None and file.size > SANDBOX_INPUT_MAX_BYTES:
                 await interaction.response.send_message(
-                    "That file is too large for the sandbox. The limit is 1 MiB.",
+                    "That file is too large for the sandbox. "
+                    f"The limit is {SANDBOX_INPUT_MAX_BYTES // (1024 * 1024)} MiB.",
                     ephemeral=True,
                 )
                 return
@@ -278,7 +279,8 @@ class AegisClient(discord.Client):
                 if len(content) > SANDBOX_INPUT_MAX_BYTES:
                     await self._edit_reply(
                         interaction,
-                        "That file is too large for the sandbox. The limit is 1 MiB.",
+                        "That file is too large for the sandbox. "
+                        f"The limit is {SANDBOX_INPUT_MAX_BYTES // (1024 * 1024)} MiB.",
                     )
                     return
                 input_file = SandboxFile(
