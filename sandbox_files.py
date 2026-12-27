@@ -121,19 +121,25 @@ function __aegis_dump() {
       if (notes < 5) { lines.push("[" + rel + " was not attached: too many files]"); notes++; }
       continue;
     }
-    if (data.length > 1048576) {
+    if (data.length > 10485760) {
       if (notes < 5) { lines.push("[" + rel + " was not attached: files are too large]"); notes++; }
       continue;
     }
     let wire = data;
     let prefix = "__AEGIS_FILE_";
     if (total + wire.length > 64512) {
-      let best = null;
-      let bestPrefix = "";
-      const candidates = [["__AEGIS_GZIP_", data], ["__AEGIS_XOR_", __aegisXor(data)], ["__AEGIS_DELTA_", __aegisDelta(data)]];
-      for (const [candidatePrefix, candidateData] of candidates) {
-        const gz = __aegisPack(candidateData);
-        if (gz && (best === null || gz.length < best.length)) { best = gz; bestPrefix = candidatePrefix; }
+      let best = __aegisPack(data);
+      let bestPrefix = "__AEGIS_GZIP_";
+      if (best === null || total + best.length > 64512) {
+        best = null;
+        bestPrefix = "";
+        if (data.length <= 1048576) {
+          const candidates = [["__AEGIS_GZIP_", data], ["__AEGIS_XOR_", __aegisXor(data)], ["__AEGIS_DELTA_", __aegisDelta(data)]];
+          for (const [candidatePrefix, candidateData] of candidates) {
+            const gz = __aegisPack(candidateData);
+            if (gz && (best === null || gz.length < best.length)) { best = gz; bestPrefix = candidatePrefix; }
+          }
+        }
       }
       if (best === null || total + best.length > 64512) {
         if (notes < 5) { lines.push("[" + rel + " was not attached: files are too large]"); notes++; }
@@ -258,7 +264,7 @@ module Aegis9Files
         end
         next
       end
-      if data.bytesize > 1048576
+      if data.bytesize > 10485760
         if notes < 5
           lines << "[" + rel + " was not attached: files are too large]"
           notes += 1
@@ -268,13 +274,19 @@ module Aegis9Files
       wire = data
       prefix = "__AEGIS_FILE_"
       if total + wire.bytesize > 64512
-        best = nil
-        best_prefix = ""
-        [["__AEGIS_GZIP_", data], ["__AEGIS_XOR_", Aegis9Files.xor(data)], ["__AEGIS_DELTA_", Aegis9Files.delta(data)]].each do |cand_prefix, cand_data|
-          gz = Aegis9Files.gzip(cand_data)
-          if gz && (best.nil? || gz.bytesize < best.bytesize)
-            best = gz
-            best_prefix = cand_prefix
+        best = Aegis9Files.gzip(data)
+        best_prefix = "__AEGIS_GZIP_"
+        if best.nil? || total + best.bytesize > 64512
+          best = nil
+          best_prefix = ""
+          if data.bytesize <= 1048576
+            [["__AEGIS_GZIP_", data], ["__AEGIS_XOR_", Aegis9Files.xor(data)], ["__AEGIS_DELTA_", Aegis9Files.delta(data)]].each do |cand_prefix, cand_data|
+              gz = Aegis9Files.gzip(cand_data)
+              if gz && (best.nil? || gz.bytesize < best.bytesize)
+                best = gz
+                best_prefix = cand_prefix
+              end
+            end
           end
         end
         if best.nil? || total + best.bytesize > 64512
@@ -517,7 +529,7 @@ END {
                 if ($notes < 5) { push @lines, "[" . $rel . " was not attached: too many files]"; $notes++; }
                 next;
             }
-            if ($size > 1048576) {
+            if ($size > 10485760) {
                 if ($notes < 5) { push @lines, "[" . $rel . " was not attached: files are too large]"; $notes++; }
                 next;
             }
@@ -532,17 +544,23 @@ END {
             my $wire = $raw;
             my $prefix = "__AEGIS_FILE_";
             if ($total + length($wire) > 64512) {
-                my $best;
-                my $best_prefix = "";
-                for my $cand (
-                    ["__AEGIS_GZIP_", $raw],
-                    ["__AEGIS_XOR_", $__aegis_xor->($raw)],
-                    ["__AEGIS_DELTA_", $__aegis_delta->($raw)],
-                ) {
-                    my $gz = $__aegis_gzip_data->($cand->[1]);
-                    if (defined $gz && (!defined $best || length($gz) < length($best))) {
-                        $best = $gz;
-                        $best_prefix = $cand->[0];
+                my $best = $__aegis_gzip_data->($raw);
+                my $best_prefix = "__AEGIS_GZIP_";
+                if (!defined $best || $total + length($best) > 64512) {
+                    $best = undef;
+                    $best_prefix = "";
+                    if (length($raw) <= 1048576) {
+                        for my $cand (
+                            ["__AEGIS_GZIP_", $raw],
+                            ["__AEGIS_XOR_", $__aegis_xor->($raw)],
+                            ["__AEGIS_DELTA_", $__aegis_delta->($raw)],
+                        ) {
+                            my $gz = $__aegis_gzip_data->($cand->[1]);
+                            if (defined $gz && (!defined $best || length($gz) < length($best))) {
+                                $best = $gz;
+                                $best_prefix = $cand->[0];
+                            }
+                        }
                     }
                 }
                 if (!defined $best || $total + length($best) > 64512) {
@@ -670,7 +688,7 @@ class Aegis9Files {
                 if ($notes < 5) { $lines[] = '[' . $rel . ' was not attached: too many files]'; $notes++; }
                 continue;
             }
-            if ($size > 1048576) {
+            if ($size > 10485760) {
                 if ($notes < 5) { $lines[] = '[' . $rel . ' was not attached: files are too large]'; $notes++; }
                 continue;
             }
@@ -679,18 +697,24 @@ class Aegis9Files {
             $wire = $data;
             $prefix = '__AEGIS_FILE_';
             if ($total + strlen($wire) > 64512) {
-                $best = null;
-                $bestPrefix = '';
-                $cands = array(
-                    '__AEGIS_GZIP_' => $data,
-                    '__AEGIS_XOR_' => self::xorData($data),
-                    '__AEGIS_DELTA_' => self::deltaData($data),
-                );
-                foreach ($cands as $candPrefix => $candData) {
-                    $gz = @gzencode($candData, 9);
-                    if ($gz !== false && ($best === null || strlen($gz) < strlen($best))) {
-                        $best = $gz;
-                        $bestPrefix = $candPrefix;
+                $best = @gzencode($data, 9);
+                $bestPrefix = '__AEGIS_GZIP_';
+                if ($best === false || $total + strlen($best) > 64512) {
+                    $best = null;
+                    $bestPrefix = '';
+                    if (strlen($data) <= 1048576) {
+                        $cands = array(
+                            '__AEGIS_GZIP_' => $data,
+                            '__AEGIS_XOR_' => self::xorData($data),
+                            '__AEGIS_DELTA_' => self::deltaData($data),
+                        );
+                        foreach ($cands as $candPrefix => $candData) {
+                            $gz = @gzencode($candData, 9);
+                            if ($gz !== false && ($best === null || strlen($gz) < strlen($best))) {
+                                $best = $gz;
+                                $bestPrefix = $candPrefix;
+                            }
+                        }
                     }
                 }
                 if ($best === null || $total + strlen($best) > 64512) {
@@ -861,7 +885,7 @@ local({
       }
       next
     }
-    if (size > 1048576) {
+    if (size > 10485760) {
       if (__aegis_notes < 5L) {
         __aegis_lines <- c(__aegis_lines, paste0("[", rel, " was not attached: files are too large]"))
         __aegis_notes <- __aegis_notes + 1L
@@ -872,18 +896,24 @@ local({
     __aegis_wire <- __aegis_data
     __aegis_prefix <- "__AEGIS_FILE_"
     if (__aegis_total + length(__aegis_wire) > 64512) {
-      __aegis_best <- NULL
-      __aegis_best_prefix <- ""
-      __aegis_candidates <- list(
-        list("__AEGIS_GZIP_", __aegis_data),
-        list("__AEGIS_XOR_", __aegis_xor(__aegis_data)),
-        list("__AEGIS_DELTA_", __aegis_delta(__aegis_data))
-      )
-      for (__aegis_cand in __aegis_candidates) {
-        __aegis_gz <- tryCatch(memCompress(__aegis_cand[[2]], type = "gzip"), error = function(e) NULL)
-        if (!is.null(__aegis_gz) && (is.null(__aegis_best) || length(__aegis_gz) < length(__aegis_best))) {
-          __aegis_best <- __aegis_gz
-          __aegis_best_prefix <- __aegis_cand[[1]]
+      __aegis_best <- tryCatch(memCompress(__aegis_data, type = "gzip"), error = function(e) NULL)
+      __aegis_best_prefix <- "__AEGIS_GZIP_"
+      if (is.null(__aegis_best) || __aegis_total + length(__aegis_best) > 64512) {
+        __aegis_best <- NULL
+        __aegis_best_prefix <- ""
+        if (length(__aegis_data) <= 1048576) {
+          __aegis_candidates <- list(
+            list("__AEGIS_GZIP_", __aegis_data),
+            list("__AEGIS_XOR_", __aegis_xor(__aegis_data)),
+            list("__AEGIS_DELTA_", __aegis_delta(__aegis_data))
+          )
+          for (__aegis_cand in __aegis_candidates) {
+            __aegis_gz <- tryCatch(memCompress(__aegis_cand[[2]], type = "gzip"), error = function(e) NULL)
+            if (!is.null(__aegis_gz) && (is.null(__aegis_best) || length(__aegis_gz) < length(__aegis_best))) {
+              __aegis_best <- __aegis_gz
+              __aegis_best_prefix <- __aegis_cand[[1]]
+            }
+          }
         }
       }
       if (is.null(__aegis_best) || __aegis_total + length(__aegis_best) > 64512) {
@@ -1031,7 +1061,7 @@ static void __aegis_dump(java.util.List<String> __before) {
             if (__notes < 5) { __lines.add("[" + __rel + " was not attached: too many files]"); __notes++; }
             continue;
         }
-        if (__size > 1048576) {
+        if (__size > 10485760) {
             if (__notes < 5) { __lines.add("[" + __rel + " was not attached: files are too large]"); __notes++; }
             continue;
         }
@@ -1040,18 +1070,29 @@ static void __aegis_dump(java.util.List<String> __before) {
             byte[] __wire = __data;
             String __prefix = "__AEGIS_FILE_";
             if (__total + __wire.length > 64512) {
-                byte[][] __cands = { __aegis_gz(__data), __aegis_gz(__aegis_xor(__data)), __aegis_gz(__aegis_delta(__data)) };
-                String[] __kinds = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
-                int __best = -1;
-                for (int __ci = 0; __ci < __cands.length; __ci++) {
-                    if (__cands[__ci] != null && (__best < 0 || __cands[__ci].length < __cands[__best].length)) __best = __ci;
+                boolean __done = false;
+                byte[] __gzRaw = __aegis_gz(__data);
+                if (__gzRaw != null && __total + __gzRaw.length <= 64512) {
+                    __wire = __gzRaw;
+                    __prefix = "__AEGIS_GZIP_";
+                    __done = true;
+                } else if (__data.length <= 1048576) {
+                    byte[][] __cands = { __aegis_gz(__data), __aegis_gz(__aegis_xor(__data)), __aegis_gz(__aegis_delta(__data)) };
+                    String[] __kinds = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
+                    int __best = -1;
+                    for (int __ci = 0; __ci < __cands.length; __ci++) {
+                        if (__cands[__ci] != null && (__best < 0 || __cands[__ci].length < __cands[__best].length)) __best = __ci;
+                    }
+                    if (__best >= 0 && __total + __cands[__best].length <= 64512) {
+                        __wire = __cands[__best];
+                        __prefix = __kinds[__best];
+                        __done = true;
+                    }
                 }
-                if (__best < 0 || __total + __cands[__best].length > 64512) {
+                if (!__done) {
                     if (__notes < 5) { __lines.add("[" + __rel + " was not attached: files are too large]"); __notes++; }
                     continue;
                 }
-                __wire = __cands[__best];
-                __prefix = __kinds[__best];
             }
             __total += __wire.length;
             __count++;
@@ -1205,7 +1246,7 @@ static void __AegisDump(System.Collections.Generic.List<string> __aegisBefore) {
             if (__aegisNotes < 5) { __aegisLines.Add("[" + __aegisRel + " was not attached: too many files]"); __aegisNotes++; }
             continue;
         }
-        if (__aegisSize > 1048576) {
+        if (__aegisSize > 10485760) {
             if (__aegisNotes < 5) { __aegisLines.Add("[" + __aegisRel + " was not attached: files are too large]"); __aegisNotes++; }
             continue;
         }
@@ -1214,18 +1255,29 @@ static void __AegisDump(System.Collections.Generic.List<string> __aegisBefore) {
         byte[] __aegisWire = __aegisData;
         string __aegisPrefix = "__AEGIS_FILE_";
         if (__aegisTotal + __aegisWire.Length > 64512) {
-            byte[][] __aegisCands = { __AegisGzip(__aegisData), __AegisGzip(__AegisXor(__aegisData)), __AegisGzip(__AegisDelta(__aegisData)) };
-            string[] __aegisKinds = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
-            int __aegisBest = -1;
-            for (int __aegisCi = 0; __aegisCi < __aegisCands.Length; __aegisCi++) {
-                if (__aegisCands[__aegisCi] != null && (__aegisBest < 0 || __aegisCands[__aegisCi].Length < __aegisCands[__aegisBest].Length)) __aegisBest = __aegisCi;
+            bool __aegisDone = false;
+            byte[] __aegisGzRaw = __AegisGzip(__aegisData);
+            if (__aegisGzRaw != null && __aegisTotal + __aegisGzRaw.Length <= 64512) {
+                __aegisWire = __aegisGzRaw;
+                __aegisPrefix = "__AEGIS_GZIP_";
+                __aegisDone = true;
+            } else if (__aegisData.Length <= 1048576) {
+                byte[][] __aegisCands = { __AegisGzip(__aegisData), __AegisGzip(__AegisXor(__aegisData)), __AegisGzip(__AegisDelta(__aegisData)) };
+                string[] __aegisKinds = { "__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_" };
+                int __aegisBest = -1;
+                for (int __aegisCi = 0; __aegisCi < __aegisCands.Length; __aegisCi++) {
+                    if (__aegisCands[__aegisCi] != null && (__aegisBest < 0 || __aegisCands[__aegisCi].Length < __aegisCands[__aegisBest].Length)) __aegisBest = __aegisCi;
+                }
+                if (__aegisBest >= 0 && __aegisTotal + __aegisCands[__aegisBest].Length <= 64512) {
+                    __aegisWire = __aegisCands[__aegisBest];
+                    __aegisPrefix = __aegisKinds[__aegisBest];
+                    __aegisDone = true;
+                }
             }
-            if (__aegisBest < 0 || __aegisTotal + __aegisCands[__aegisBest].Length > 64512) {
+            if (!__aegisDone) {
                 if (__aegisNotes < 5) { __aegisLines.Add("[" + __aegisRel + " was not attached: files are too large]"); __aegisNotes++; }
                 continue;
             }
-            __aegisWire = __aegisCands[__aegisBest];
-            __aegisPrefix = __aegisKinds[__aegisBest];
         }
         __aegisTotal += __aegisWire.Length;
         __aegisCount++;
@@ -1385,7 +1437,7 @@ func __aegisDump(__aegisBefore map[string]bool) {
 			}
 			continue
 		}
-		if __aegisSize > 1048576 {
+		if __aegisSize > 10485760 {
 			if __aegisNotes < 5 {
 				__aegisLines = append(__aegisLines, "["+__aegisRel+" was not attached: files are too large]")
 				__aegisNotes++
@@ -1399,26 +1451,37 @@ func __aegisDump(__aegisBefore map[string]bool) {
 		__aegisWire := __aegisData
 		__aegisPrefix := "__AEGIS_FILE_"
 		if __aegisTotal+len(__aegisWire) > 64512 {
-			__aegisKinds := []string{"__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_"}
-			__aegisInputs := [][]byte{__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData)}
-			var __aegisBest []byte
-			__aegisBestKind := ""
-			for __aegisI := 0; __aegisI < len(__aegisKinds); __aegisI++ {
-				__aegisGzData := __aegisGz(__aegisInputs[__aegisI])
-				if __aegisGzData != nil && (__aegisBest == nil || len(__aegisGzData) < len(__aegisBest)) {
-					__aegisBest = __aegisGzData
-					__aegisBestKind = __aegisKinds[__aegisI]
+			__aegisDone := false
+			__aegisGzRaw := __aegisGz(__aegisData)
+			if __aegisGzRaw != nil && __aegisTotal+len(__aegisGzRaw) <= 64512 {
+				__aegisWire = __aegisGzRaw
+				__aegisPrefix = "__AEGIS_GZIP_"
+				__aegisDone = true
+			} else if len(__aegisData) <= 1048576 {
+				__aegisKinds := []string{"__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_"}
+				__aegisInputs := [][]byte{__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData)}
+				var __aegisBest []byte
+				__aegisBestKind := ""
+				for __aegisI := 0; __aegisI < len(__aegisKinds); __aegisI++ {
+					__aegisGzData := __aegisGz(__aegisInputs[__aegisI])
+					if __aegisGzData != nil && (__aegisBest == nil || len(__aegisGzData) < len(__aegisBest)) {
+						__aegisBest = __aegisGzData
+						__aegisBestKind = __aegisKinds[__aegisI]
+					}
+				}
+				if __aegisBest != nil && __aegisTotal+len(__aegisBest) <= 64512 {
+					__aegisWire = __aegisBest
+					__aegisPrefix = __aegisBestKind
+					__aegisDone = true
 				}
 			}
-			if __aegisBest == nil || __aegisTotal+len(__aegisBest) > 64512 {
+			if !__aegisDone {
 				if __aegisNotes < 5 {
 					__aegisLines = append(__aegisLines, "["+__aegisRel+" was not attached: files are too large]")
 					__aegisNotes++
 				}
 				continue
 			}
-			__aegisWire = __aegisBest
-			__aegisPrefix = __aegisBestKind
 		}
 		__aegisTotal += len(__aegisWire)
 		__aegisCount++
@@ -1703,7 +1766,7 @@ fn __aegis_dump(__aegis_before: &[String]) {
             }
             continue;
         }
-        if __aegis_size > 1048576 {
+        if __aegis_size > 10485760 {
             if __aegis_notes < 5 {
                 __aegis_lines.push(format!("[{} was not attached: files are too large]", __aegis_rel));
                 __aegis_notes += 1;
@@ -1717,24 +1780,35 @@ fn __aegis_dump(__aegis_before: &[String]) {
         let mut __aegis_wire = __aegis_data.clone();
         let mut __aegis_prefix = "__AEGIS_FILE_";
         if __aegis_total + __aegis_wire.len() as u64 > 64512 {
-            let __aegis_kinds = ["__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_"];
-            let __aegis_inputs = [__aegis_data.clone(), __aegis_xor(&__aegis_data), __aegis_delta(&__aegis_data)];
-            let mut __aegis_best: Option<Vec<u8>> = None;
-            let mut __aegis_best_kind = "";
-            for __aegis_i in 0..__aegis_kinds.len() {
-                if let Some(__aegis_gz) = __aegis_gzip(&__aegis_inputs[__aegis_i]) {
-                    if __aegis_best.as_ref().map_or(true, |__aegis_b| __aegis_gz.len() < __aegis_b.len()) {
-                        __aegis_best = Some(__aegis_gz);
-                        __aegis_best_kind = __aegis_kinds[__aegis_i];
+            let mut __aegis_chosen: Option<(Vec<u8>, &'static str)> = None;
+            if let Some(__aegis_gz) = __aegis_gzip(&__aegis_data) {
+                if __aegis_total + __aegis_gz.len() as u64 <= 64512 {
+                    __aegis_chosen = Some((__aegis_gz, "__AEGIS_GZIP_"));
+                }
+            }
+            if __aegis_chosen.is_none() && __aegis_data.len() <= 1048576 {
+                let __aegis_kinds = ["__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_"];
+                let __aegis_inputs = [__aegis_data.clone(), __aegis_xor(&__aegis_data), __aegis_delta(&__aegis_data)];
+                let mut __aegis_best: Option<(Vec<u8>, &'static str)> = None;
+                for __aegis_i in 0..__aegis_kinds.len() {
+                    if let Some(__aegis_gz) = __aegis_gzip(&__aegis_inputs[__aegis_i]) {
+                        if __aegis_best.as_ref().map_or(true, |(__aegis_b, _)| __aegis_gz.len() < __aegis_b.len()) {
+                            __aegis_best = Some((__aegis_gz, __aegis_kinds[__aegis_i]));
+                        }
+                    }
+                }
+                if let Some((__aegis_gz, __aegis_kind)) = __aegis_best {
+                    if __aegis_total + __aegis_gz.len() as u64 <= 64512 {
+                        __aegis_chosen = Some((__aegis_gz, __aegis_kind));
                     }
                 }
             }
-            match __aegis_best {
-                Some(__aegis_gz) if __aegis_total + __aegis_gz.len() as u64 <= 64512 => {
+            match __aegis_chosen {
+                Some((__aegis_gz, __aegis_kind)) => {
                     __aegis_wire = __aegis_gz;
-                    __aegis_prefix = __aegis_best_kind;
+                    __aegis_prefix = __aegis_kind;
                 }
-                _ => {
+                None => {
                     if __aegis_notes < 5 {
                         __aegis_lines.push(format!("[{} was not attached: files are too large]", __aegis_rel));
                         __aegis_notes += 1;
@@ -1899,7 +1973,7 @@ fun main(__aegisArgs: Array<String>) {
             }
             continue
         }
-        if (__aegisSize > 1048576L) {
+        if (__aegisSize > 10485760L) {
             if (__aegisNotes < 5) {
                 __aegisLines.add("[" + __aegisRel + " was not attached: files are too large]")
                 __aegisNotes++
@@ -1909,15 +1983,21 @@ fun main(__aegisArgs: Array<String>) {
         var __aegisWire = __aegisData
         var __aegisPrefix = "__AEGIS_FILE_"
         if (__aegisTotal + __aegisWire.size.toLong() > 64512L) {
-            val __aegisKinds = listOf("__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_")
-            val __aegisInputs = listOf(__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData))
             var __aegisBestGz: ByteArray? = null
             var __aegisBestPrefix = ""
-            for (__aegisIndex in __aegisKinds.indices) {
-                val __aegisGz = __aegisGzip(__aegisInputs[__aegisIndex])
-                if (__aegisGz != null && (__aegisBestGz == null || __aegisGz.size < __aegisBestGz.size)) {
-                    __aegisBestGz = __aegisGz
-                    __aegisBestPrefix = __aegisKinds[__aegisIndex]
+            val __aegisRawGz = __aegisGzip(__aegisData)
+            if (__aegisRawGz != null && __aegisTotal + __aegisRawGz.size.toLong() <= 64512L) {
+                __aegisBestGz = __aegisRawGz
+                __aegisBestPrefix = "__AEGIS_GZIP_"
+            } else if (__aegisData.size <= 1048576) {
+                val __aegisKinds = listOf("__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_")
+                val __aegisInputs = listOf(__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData))
+                for (__aegisIndex in __aegisKinds.indices) {
+                    val __aegisGz = __aegisGzip(__aegisInputs[__aegisIndex])
+                    if (__aegisGz != null && (__aegisBestGz == null || __aegisGz.size < __aegisBestGz.size)) {
+                        __aegisBestGz = __aegisGz
+                        __aegisBestPrefix = __aegisKinds[__aegisIndex]
+                    }
                 }
             }
             val __aegisChosen = __aegisBestGz
@@ -2084,35 +2164,47 @@ object Main extends App {
             __aegisNotes += 1
           }
           __aegisOk = false
-        } else if (__aegisSize > 1048576L) {
+        } else if (__aegisSize > 10485760L) {
           if (__aegisNotes < 5) {
             __aegisLines += ("[" + __aegisRel + " was not attached: files are too large]")
             __aegisNotes += 1
           }
           __aegisOk = false
         } else if (__aegisTotal + __aegisSize > 64512L) {
-          val __aegisKinds = Array("__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_")
-          val __aegisInputs = Array(__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData))
-          var __aegisBest: Array[Byte] = null
-          var __aegisBestPrefix = ""
-          var __aegisIndex = 0
-          while (__aegisIndex < __aegisKinds.length) {
-            val __aegisGz = __aegisGzip(__aegisInputs(__aegisIndex))
-            if (__aegisGz != null && (__aegisBest == null || __aegisGz.length < __aegisBest.length)) {
-              __aegisBest = __aegisGz
-              __aegisBestPrefix = __aegisKinds(__aegisIndex)
+          val __aegisRawGz = __aegisGzip(__aegisData)
+          if (__aegisRawGz != null && __aegisTotal + __aegisRawGz.length.toLong <= 64512L) {
+            __aegisWire = __aegisRawGz
+            __aegisPrefix = "__AEGIS_GZIP_"
+          } else if (__aegisSize <= 1048576L) {
+            val __aegisKinds = Array("__AEGIS_GZIP_", "__AEGIS_XOR_", "__AEGIS_DELTA_")
+            val __aegisInputs = Array(__aegisData, __aegisXor(__aegisData), __aegisDelta(__aegisData))
+            var __aegisBest: Array[Byte] = null
+            var __aegisBestPrefix = ""
+            var __aegisIndex = 0
+            while (__aegisIndex < __aegisKinds.length) {
+              val __aegisGz = __aegisGzip(__aegisInputs(__aegisIndex))
+              if (__aegisGz != null && (__aegisBest == null || __aegisGz.length < __aegisBest.length)) {
+                __aegisBest = __aegisGz
+                __aegisBestPrefix = __aegisKinds(__aegisIndex)
+              }
+              __aegisIndex += 1
             }
-            __aegisIndex += 1
-          }
-          if (__aegisBest == null || __aegisTotal + __aegisBest.length.toLong > 64512L) {
+            if (__aegisBest == null || __aegisTotal + __aegisBest.length.toLong > 64512L) {
+              if (__aegisNotes < 5) {
+                __aegisLines += ("[" + __aegisRel + " was not attached: files are too large]")
+                __aegisNotes += 1
+              }
+              __aegisOk = false
+            } else {
+              __aegisWire = __aegisBest
+              __aegisPrefix = __aegisBestPrefix
+            }
+          } else {
             if (__aegisNotes < 5) {
               __aegisLines += ("[" + __aegisRel + " was not attached: files are too large]")
               __aegisNotes += 1
             }
             __aegisOk = false
-          } else {
-            __aegisWire = __aegisBest
-            __aegisPrefix = __aegisBestPrefix
           }
         }
         if (__aegisOk) {
@@ -2232,25 +2324,30 @@ func __aegisDump(_ before: [String]) {
             if notes < 5 { lines.append("[" + rel + " was not attached: too many files]"); notes += 1 }
             continue
         }
-        if data.count > 1048576 {
+        if data.count > 10485760 {
             if notes < 5 { lines.append("[" + rel + " was not attached: files are too large]"); notes += 1 }
             continue
         }
         var wire = data
         var prefix = "__AEGIS_FILE_"
         if total + wire.count > 64512 {
-            let candidates: [(String, Data)] = [
-                ("__AEGIS_GZIP_", data),
-                ("__AEGIS_XOR_", __aegisXor(data)),
-                ("__AEGIS_DELTA_", __aegisDelta(data))
-            ]
             var best: Data? = nil
             var bestPrefix = ""
-            for (candidatePrefix, candidateData) in candidates {
-                if let gz = __aegisGzipData(candidateData), total + gz.count <= 64512 {
-                    if best == nil || gz.count < best!.count {
-                        best = gz
-                        bestPrefix = candidatePrefix
+            if let gz = __aegisGzipData(data), total + gz.count <= 64512 {
+                best = gz
+                bestPrefix = "__AEGIS_GZIP_"
+            } else if data.count <= 1048576 {
+                let candidates: [(String, Data)] = [
+                    ("__AEGIS_GZIP_", data),
+                    ("__AEGIS_XOR_", __aegisXor(data)),
+                    ("__AEGIS_DELTA_", __aegisDelta(data))
+                ]
+                for (candidatePrefix, candidateData) in candidates {
+                    if let gz = __aegisGzipData(candidateData), total + gz.count <= 64512 {
+                        if best == nil || gz.count < best!.count {
+                            best = gz
+                            bestPrefix = candidatePrefix
+                        }
                     }
                 }
             }
@@ -2504,7 +2601,7 @@ static unsigned char *__aegis_gzip_file(const char *path, size_t *out_len) {
             }
             memcpy(data + len, chunk, got);
             len += got;
-            if (len > 1048576) { free(data); pclose(pipe); return NULL; }
+            if (len > 10485760) { free(data); pclose(pipe); return NULL; }
         }
         if (got < sizeof(chunk)) break;
     }
@@ -2631,7 +2728,7 @@ static unsigned char *__aegis_unzip_file(const char *path, size_t *out_len) {
             }
             memcpy(data + len, chunk, got);
             len += got;
-            if (len > 8388608) { free(data); pclose(pipe); return NULL; }
+            if (len > 10485760) { free(data); pclose(pipe); return NULL; }
         }
         if (got < sizeof(chunk)) break;
     }
@@ -2743,7 +2840,7 @@ static void __aegis_dump(void) {
             }
             continue;
         }
-        if (size > 1048576) {
+        if (size > 10485760) {
             if (notes < 5) {
                 snprintf(note, sizeof(note), "[%s was not attached: files are too large]\n", rel);
                 __aegis_append(&lines, &lines_len, &lines_cap, note);
@@ -2769,13 +2866,17 @@ static void __aegis_dump(void) {
                 fclose(f);
             }
             if (raw != NULL) {
-                xor_data = __aegis_xor_data(raw, (size_t)size);
-                delta_data = __aegis_delta_data(raw, (size_t)size);
                 cands[0] = __aegis_gzip_data(raw, (size_t)size, &lens[0]);
-                if (xor_data != NULL) cands[1] = __aegis_gzip_data(xor_data, (size_t)size, &lens[1]);
-                if (delta_data != NULL) cands[2] = __aegis_gzip_data(delta_data, (size_t)size, &lens[2]);
-                for (k = 0; k < 3; k++) {
-                    if (cands[k] != NULL && (best < 0 || lens[k] < lens[best])) best = k;
+                if (cands[0] != NULL && total + (long long)lens[0] <= 64512) {
+                    best = 0;
+                } else if (size <= 1048576) {
+                    xor_data = __aegis_xor_data(raw, (size_t)size);
+                    delta_data = __aegis_delta_data(raw, (size_t)size);
+                    if (xor_data != NULL) cands[1] = __aegis_gzip_data(xor_data, (size_t)size, &lens[1]);
+                    if (delta_data != NULL) cands[2] = __aegis_gzip_data(delta_data, (size_t)size, &lens[2]);
+                    for (k = 0; k < 3; k++) {
+                        if (cands[k] != NULL && (best < 0 || lens[k] < lens[best])) best = k;
+                    }
                 }
             }
             free(raw);
