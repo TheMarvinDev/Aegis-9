@@ -26,7 +26,7 @@ DEFAULT_SANDBOX_URL = "https://api.paiza.io"
 DEFAULT_SANDBOX_API_KEY = "guest"
 POLL_INTERVAL_SECONDS = 0.7
 RESULT_MAX_CHARS = 1900
-MAX_UNPACKED_FILE_BYTES = 1024 * 1024
+MAX_UNPACKED_FILE_BYTES = 10 * 1024 * 1024
 SANDBOX_INPUT_MAX_BYTES = 10 * 1024 * 1024
 MAX_SOURCE_CHARS = 100000
 
@@ -84,9 +84,9 @@ class SandboxResult:
 # the working folder as base64 lines with a random token. The sandbox returns
 # at most 100,000 characters of stdout, so the text is capped and files are
 # limited to 63 KiB in total (about 86,000 base64 characters) after gzip
-# compression when needed. For bigger files the wrapper tries gzip on the raw
-# bytes, on XOR-filtered bytes and on delta-filtered bytes, and sends the
-# smallest result.
+# compression when needed. Files up to 10 MiB are tried. For bigger files the
+# wrapper tries gzip on the raw bytes, on XOR-filtered bytes and on
+# delta-filtered bytes, and sends the smallest result.
 _PYTHON_HARNESS = r'''
 import base64, contextlib, gzip, io, os, sys, traceback, types
 
@@ -96,7 +96,8 @@ _AEGIS_CWD = os.getcwd()
 _AEGIS_MAX_OUTPUT = 10000
 _AEGIS_MAX_FILES = 5
 _AEGIS_MAX_BYTES = 63 * 1024
-_AEGIS_MAX_RAW = 1024 * 1024
+_AEGIS_MAX_RAW = 10 * 1024 * 1024
+_AEGIS_MAX_FILTER = 1024 * 1024
 
 _aegis_input_name = base64.b64decode("__AEGIS_INPUT_NAME__").decode("utf-8")
 if _aegis_input_name:
@@ -196,24 +197,30 @@ for _aegis_rel in sorted(_aegis_new):
         continue
     _aegis_prefix = "__AEGIS_FILE_"
     if _aegis_total + len(_aegis_data) > _AEGIS_MAX_BYTES:
-        _aegis_best = None
-        _aegis_best_kind = ""
-        _aegis_xor = bytearray(len(_aegis_data))
-        _aegis_delta = bytearray(len(_aegis_data))
-        _aegis_prev = 0
-        for _aegis_index, _aegis_byte in enumerate(_aegis_data):
-            _aegis_xor[_aegis_index] = _aegis_byte ^ _aegis_prev
-            _aegis_delta[_aegis_index] = (_aegis_byte - _aegis_prev) & 255
-            _aegis_prev = _aegis_byte
-        for _aegis_kind, _aegis_candidate in (
-            ("__AEGIS_GZIP_", _aegis_data),
-            ("__AEGIS_XOR_", bytes(_aegis_xor)),
-            ("__AEGIS_DELTA_", bytes(_aegis_delta)),
+        _aegis_best = gzip.compress(_aegis_data, compresslevel=9)
+        _aegis_best_kind = "__AEGIS_GZIP_"
+        if (
+            _aegis_total + len(_aegis_best) > _AEGIS_MAX_BYTES
+            and len(_aegis_data) <= _AEGIS_MAX_FILTER
         ):
-            _aegis_gz = gzip.compress(_aegis_candidate, compresslevel=9)
-            if _aegis_best is None or len(_aegis_gz) < len(_aegis_best):
-                _aegis_best = _aegis_gz
-                _aegis_best_kind = _aegis_kind
+            _aegis_best = None
+            _aegis_best_kind = ""
+            _aegis_xor = bytearray(len(_aegis_data))
+            _aegis_delta = bytearray(len(_aegis_data))
+            _aegis_prev = 0
+            for _aegis_index, _aegis_byte in enumerate(_aegis_data):
+                _aegis_xor[_aegis_index] = _aegis_byte ^ _aegis_prev
+                _aegis_delta[_aegis_index] = (_aegis_byte - _aegis_prev) & 255
+                _aegis_prev = _aegis_byte
+            for _aegis_kind, _aegis_candidate in (
+                ("__AEGIS_GZIP_", _aegis_data),
+                ("__AEGIS_XOR_", bytes(_aegis_xor)),
+                ("__AEGIS_DELTA_", bytes(_aegis_delta)),
+            ):
+                _aegis_gz = gzip.compress(_aegis_candidate, compresslevel=9)
+                if _aegis_best is None or len(_aegis_gz) < len(_aegis_best):
+                    _aegis_best = _aegis_gz
+                    _aegis_best_kind = _aegis_kind
         if _aegis_best is None or _aegis_total + len(_aegis_best) > _AEGIS_MAX_BYTES:
             if len(_aegis_notes) < 5:
                 _aegis_notes.append(
