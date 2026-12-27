@@ -27,7 +27,7 @@ DEFAULT_SANDBOX_API_KEY = "guest"
 POLL_INTERVAL_SECONDS = 0.7
 RESULT_MAX_CHARS = 1900
 MAX_UNPACKED_FILE_BYTES = 1024 * 1024
-SANDBOX_INPUT_MAX_BYTES = 1024 * 1024
+SANDBOX_INPUT_MAX_BYTES = 10 * 1024 * 1024
 MAX_SOURCE_CHARS = 100000
 
 # Slash command choice value -> (sandbox language ID, display label)
@@ -420,7 +420,8 @@ class SandboxClient:
             data = input_file.content
             if len(data) > SANDBOX_INPUT_MAX_BYTES:
                 raise SandboxError(
-                    "The file is too large for the sandbox. The limit is 1 MiB."
+                    "The file is too large for the sandbox. "
+                    f"The limit is {SANDBOX_INPUT_MAX_BYTES // (1024 * 1024)} MiB."
                 )
             best: tuple[str, bytes] | None = None
             for mode, candidate in (
@@ -454,7 +455,8 @@ class SandboxClient:
             )
         if input_file is not None and len(source) > MAX_SOURCE_CHARS:
             raise SandboxError(
-                "The file is too large to send to the sandbox. Try a smaller file."
+                "The file is too large for the sandbox after compression. "
+                "Try a smaller file."
             )
 
         form = {
