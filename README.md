@@ -16,7 +16,36 @@ Aegis-9 is a Discord bot that answers with **Qwen4 35B A3B Uncensored**. It uses
 | `/bottalk state:<on or off>` | Owner only (Marvin). Turns bot talk on or off for the current channel. |
 | `!bottalk on` or `!bottalk off` | The same as `/bottalk`, as a text command. Owner only. |
 
-The bot only replies when you ping it or reply to one of its messages. It reads other channel messages to keep its memory, but it stays quiet. The bot ignores messages from itself. It ignores other bots too, unless bot talk is on. It does not answer direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+The bot only replies when you ping it or reply to one of its messages. It reads other channel messages to keep its memory, but it stays quiet. The bot ignores messages from itself. It ignores other bots too, unless bot talk is on. It does not read or answer plain messages in direct messages. Each message goes to the model with the name of the person who wrote it. Mentions of other people, roles and channels become readable names. Answers longer than Discord's 2,000 character limit are split into follow-up messages.
+
+When the app is installed to your account with User Install, the slash commands `/ask`, `/forget`, `/status` and `/sandbox` also work in DMs, group DMs and servers that do not have the bot. See [Use the bot in DMs and My Apps](#use-the-bot-in-dms-and-my-apps). Plain-message replies, pings, `/bottalk` and `!bottalk` need a server that has the bot.
+
+## Use the bot in DMs and My Apps
+
+Discord user install lets you add the app to your own account. It then shows under **My Apps** and works wherever you are: in DMs with other people, in group DMs, and in servers that do not have the bot. Only slash commands work there. Discord does not let the app read or send plain messages in those places.
+
+Setup steps:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications), select your Aegis-9 app and open **Installation**.
+2. Under **Installation Contexts**, turn on **User Install**. Keep **Guild Install** on so the bot still works in servers. Select **Save Changes**.
+3. Under **Default Install Settings**, add the `applications.commands` scope for **User Install**. For **Guild Install**, keep `applications.commands` and `bot` with **Send Messages** and **Read Message History**.
+4. Copy the **Discord Provided Link** from the Installation page and open it. Choose to install the app to your account (Add to My Apps).
+5. Restart the bot host so it registers the commands again.
+6. In Discord, open **My Apps** from your profile, or type `/` in any DM or group DM, and pick Aegis-9.
+
+Which commands work in DMs, group DMs and My Apps:
+
+- `/ask` sends a prompt to Qwen and shows the answer.
+- `/forget` clears the stored memory for the current DM.
+- `/status` shows the bot status.
+- `/sandbox` runs a code snippet, with the same input file option.
+- `/bottalk` stays server only, because it controls how the bot reads messages from other bots in a server channel.
+
+Each DM has its own memory. The bot does not see plain messages in a DM, so it only saves prompts and answers from `/ask`. On startup the bot reads the app's install settings. If User Install is on, it marks the commands as user installable and allows DMs and group DMs. If User Install is off, the bot logs a warning and the commands stay server only.
+
+Global slash commands can take up to an hour to appear after a change. If `DISCORD_GUILD_ID` is set, the bot also makes an instant copy in that server.
+
+In a server that does not have the bot, Discord allows a public reply only if you can send messages there. If not, the interaction can fail or the reply is shown only to you. Ephemeral replies such as `/status` and `/forget` are always shown only to you.
 
 ## Bot talk
 
@@ -152,10 +181,14 @@ To use another OpenAI-compatible provider, such as OpenUncensored, change `QWEN_
 2. Name it `Aegis-9` and create it.
 3. Open **Bot**, select **Reset Token**, and copy the token. Put it in `DISCORD_TOKEN`.
 4. Open **Bot -> Privileged Gateway Intents** and turn on **Message Content Intent**. The bot cannot read normal chat without it.
-5. Open **OAuth2 -> URL Generator**. Select the `bot` and `applications.commands` scopes. Under bot permissions, select **Send Messages** and **Read Message History**.
-6. Open the generated URL and add the bot to your server.
+5. Open **Installation**. Under **Installation Contexts**, turn on **Guild Install** and **User Install**, then select **Save Changes**.
+   - For **User Install**, add the `applications.commands` scope under **Default Install Settings**. This lets you add the app to your account under **My Apps**.
+   - For **Guild Install**, select the `applications.commands` and `bot` scopes. Under bot permissions, select **Send Messages** and **Read Message History**.
+   - Copy the **Discord Provided Link** from this page. Open it to install the app to a server or to your account.
+6. Open **OAuth2 -> URL Generator**. Select the `bot` and `applications.commands` scopes. Under bot permissions, select **Send Messages** and **Read Message History**.
+7. Open the generated URL and add the bot to your server.
 
-To make `/ask` appear at once, turn on Developer Mode in Discord, right-click your server, choose **Copy Server ID**, and put it in `DISCORD_GUILD_ID`. Without this ID, the bot registers `/ask` globally, which can take up to an hour.
+To make the slash commands appear at once in your server, turn on Developer Mode in Discord, right-click your server, choose **Copy Server ID**, and put it in `DISCORD_GUILD_ID`. The bot always registers the commands globally too, which is needed for DMs and **My Apps**. Global commands can take up to an hour to appear.
 
 ### 3. Install and run
 
@@ -186,7 +219,7 @@ Then start the bot:
 python main.py
 ```
 
-The bot logs in and registers its slash commands (`/ask`, `/forget`, `/status`, `/sandbox`, `/bottalk`). The console shows when Aegis-9 is online. If `DISCORD_GUILD_ID` is empty, wait up to an hour for the global command to appear. Plain messages work right away in channels the bot can read.
+The bot logs in and registers its slash commands (`/ask`, `/forget`, `/status`, `/sandbox`, `/bottalk`) globally, so they can appear in servers, in DMs with the bot and, with User Install, in **My Apps**. If `DISCORD_GUILD_ID` is set, the bot also makes an instant copy in that server. Global commands can take up to an hour to appear. Plain messages work right away in channels the bot can read.
 
 On a host such as Railway, set the start command to `python main.py` and add the same environment variables in the service settings.
 
@@ -200,7 +233,7 @@ On a host such as Railway, set the start command to `python main.py` and add the
 | `QWEN_MODEL` | No | `qwen/qwen4-35b-a3b-uncensored` | Model ID. |
 | `QWEN_MAX_TOKENS` | No | `1200` | Maximum tokens in one answer. Lower it to limit spend. |
 | `QWEN_REASONING_EFFORT` | No | `none` | Thinking level: `none`, `low`, `medium` or `high`. `none` stops empty answers. |
-| `DISCORD_GUILD_ID` | No | — | Server ID for instant `/ask` registration. Empty means global. |
+| `DISCORD_GUILD_ID` | No | — | Server ID for an instant copy of the slash commands in that server. Global registration always runs, for DMs and My Apps. |
 | `MEMORY_DB_PATH` | No | `aegis9_memory.db` | File where the bot keeps chat memory. |
 | `MEMORY_MAX_CHARS` | No | `12000` | Maximum past chat text sent to the model per answer. |
 | `SANDBOX_URL` | No | `https://api.paiza.io` | Code sandbox API base URL for `/sandbox`. |
@@ -209,7 +242,7 @@ On a host such as Railway, set the start command to `python main.py` and add the
 ## Project files
 
 ```text
-main.py             Discord client, /ask, /forget, /status, /sandbox and /bottalk commands, chat replies
+main.py             Discord client, /ask, /forget, /status, /sandbox and /bottalk commands, user install and DM support, chat replies
 qwen.py             Qwen API client, token usage and health tracking
 sandbox.py          Remote code sandbox client, input files and result formatting
 sandbox_files.py    Per-language wrappers that collect files created by /sandbox code

@@ -338,6 +338,9 @@ class AegisClient(discord.Client):
             name="bottalk",
             description="Let Aegis-9 talk with other bots in this channel (owner only)",
         )
+        @app_commands.allowed_contexts(
+            guilds=True, dms=False, private_channels=False
+        )
         @app_commands.describe(state="Turn bot talk on or off in this channel")
         @app_commands.choices(
             state=[
@@ -690,21 +693,54 @@ class AegisClient(discord.Client):
         except discord.HTTPException:
             log.exception("Could not send the error message")
 
+    async def _configure_command_scopes(self) -> bool:
+        """Allow user install and DM use when the app enables them."""
+        guild_install = True
+        user_install = False
+        try:
+            app_info = await self.application_info()
+        except Exception as error:
+            log.warning("Could not read the app install settings: %s", error)
+        else:
+            guild_install = app_info.guild_integration_config is not None
+            user_install = app_info.user_integration_config is not None
+            if not guild_install and not user_install:
+                guild_install = True
+        self.tree.allowed_installs = app_commands.AppInstallationType(
+            guild=guild_install, user=user_install
+        )
+        self.tree.allowed_contexts = app_commands.AppCommandContext(
+            guild=True,
+            dm_channel=True,
+            private_channel=user_install,
+        )
+        if user_install:
+            log.info(
+                "User Install is on. Slash commands work in servers, DMs "
+                "and My Apps."
+            )
+        else:
+            log.warning(
+                "User Install is off in the Discord Developer Portal. Turn on "
+                "User Install in your app's Installation page, then restart "
+                "the bot to use slash commands in DMs and My Apps."
+            )
+        return user_install
+
     async def setup_hook(self) -> None:
+        await self._configure_command_scopes()
+        await self.tree.sync()
+        log.info(
+            "Slash commands /ask, /forget, /status, /sandbox and /bottalk registered "
+            "globally. Global commands can take up to an hour to appear."
+        )
         if self.config.discord_guild_id is not None:
             guild = discord.Object(id=self.config.discord_guild_id)
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
             log.info(
-                "Slash commands /ask, /forget, /status, /sandbox and /bottalk registered "
-                "in server %s.",
+                "Slash commands also registered in server %s for instant updates.",
                 self.config.discord_guild_id,
-            )
-        else:
-            await self.tree.sync()
-            log.info(
-                "Slash commands /ask, /forget, /status, /sandbox and /bottalk registered "
-                "globally. Global commands can take up to an hour to appear."
             )
 
     async def on_ready(self) -> None:
