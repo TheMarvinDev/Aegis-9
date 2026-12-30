@@ -2,6 +2,9 @@
   "name": "aegis-9",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
+  "vars": {
+    "GOOGLE_CLIENT_ID": "263731714884-r9093n4qsedhla2aisnl8vti5lasc1qt.apps.googleusercontent.com"
+  },
   "previews": {},
   "assets": {
     "directory": "./",
