@@ -101,7 +101,9 @@ The repository includes a responsive classic dark chat interface for AEGIS-9, de
 
 The page is static and has no dependencies. It stores chats and settings in the browser's localStorage (`aegis9.chat.state.v1`). When you send a message, it posts the recent conversation to `/api/chat` on the same site. The Worker in `worker.js` adds the AEGIS-9 system prompt and calls the OpenAI-compatible Qwen endpoint. The browser never sees `QWEN_API_KEY`.
 
-Users can sign up or log in with Google or with their own email. The name and picture show in the sidebar and next to their messages. Email sign-up gets a profile picture from Gravatar for that address, or a generated avatar. The profile is stored in this browser only (`aegis9.account.v1`); there is no password and no server account. Google sign-in uses Google Identity Services and needs a public OAuth client ID in `GOOGLE_CLIENT_ID`. Without it, the Google button shows a short setup note and email sign-up still works.
+You can attach text or code files to a message with the paperclip button or by dragging files onto the message box. Up to 5 files per message, up to 2 MB each. The first 10,000 characters of each file are sent to the model inside the message, and a note marks text that was cut short. Images and other binary files are not sent because this model reads text only. Attached files stay in this browser with the chat and show as file chips on the user message. The Worker accepts larger messages and keeps the newest messages that fit its limit.
+
+Users can sign up or log in with Google or with their own email. The name and picture show in the sidebar and next to their messages. Email sign-up gets a profile picture from Gravatar for that address, or a generated avatar. The profile is stored in this browser only (`aegis9.account.v1`); there is no password and no server account. Google sign-in uses Google Identity Services and needs a public OAuth client ID in `GOOGLE_CLIENT_ID`. Without it, the account dialog shows a short setup note with a link to Google Cloud and email sign-up still works.
 
 If `/api/chat` is not available (for example on `python3 -m http.server`), the page falls back to local demo answers and marks the reply as a local demo reply.
 
@@ -154,7 +156,7 @@ Web files:
 - `styles.css` — classic dark LegacyGPT-style theme, layout and responsive rules.
 - `markdown.js` — safe Markdown renderer and syntax highlighter.
 - `responses.js` — starter cards and local fallback answers for Core and Redline.
-- `app.js` — state, localStorage, chat list, Qwen request, streaming, regenerate, feedback, account sign-up, copy and dialogs.
+- `app.js` — state, localStorage, chat list, file attachments, Qwen request, streaming, regenerate, feedback, account sign-up, copy and dialogs.
 - `worker.js` — Cloudflare Worker entry point that serves `/api/chat` and `/api/config`, keeps `QWEN_API_KEY` on the server, and calls Qwen.
 - `wrangler.jsonc` — Cloudflare Worker and static asset settings.
 - `.assetsignore` — files kept out of the public static website upload.

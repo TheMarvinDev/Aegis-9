@@ -17,6 +17,11 @@
   const LOCAL_REPLY_NOTE = '> **Local demo reply.** The live Qwen chat is not available here.\n\n';
   const MOBILE_QUERY = '(max-width: 768px)';
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const MAX_ATTACH_FILES = 5;
+  const MAX_ATTACH_BYTES = 2 * 1024 * 1024;
+  const MAX_ATTACH_CHARS = 10000;
+  const MAX_ATTACH_TOTAL_CHARS = 30000;
+  const GOOGLE_SETUP_URL = 'https://console.cloud.google.com/apis/credentials';
 
   const MODELS = {
     core: { id: 'core', name: 'AEGIS-9 Core', tag: 'CORE', desc: 'Balanced, structured answers' },
@@ -42,8 +47,12 @@
     modelButton: $('model-button'),
     modelLabel: $('model-label'),
     modelMenu: $('model-menu'),
+    composerWrap: $('composer-wrap'),
     composerForm: $('composer-form'),
     promptInput: $('prompt-input'),
+    fileInput: $('file-input'),
+    attachBtn: $('attach-btn'),
+    attachList: $('attach-list'),
     sendBtn: $('send-btn'),
     stopRow: $('stop-row'),
     stopBtn: $('stop-btn'),
@@ -87,6 +96,7 @@
   let account = loadAccount();
   let googleClientId = '';
   let googleScriptPromise = null;
+  let pendingFiles = [];
 
   /* ------------------------------------------------------------------ helpers */
 
@@ -164,6 +174,25 @@
         if (item.failed) message.failed = true;
         if (item.stopped || wasStreaming) message.stopped = true;
         if (item.feedback === 'up' || item.feedback === 'down') message.feedback = item.feedback;
+      }
+      if (item.role === 'user' && Array.isArray(item.attachments)) {
+        const attachments = [];
+        let total = 0;
+        for (const rawFile of item.attachments) {
+          if (!rawFile || typeof rawFile !== 'object') continue;
+          if (typeof rawFile.name !== 'string' || typeof rawFile.content !== 'string') continue;
+          const content = rawFile.content.slice(0, MAX_ATTACH_CHARS * 2);
+          if (total + content.length > MAX_ATTACH_TOTAL_CHARS + 10000) continue;
+          total += content.length;
+          attachments.push({
+            name: rawFile.name.slice(0, 80) || 'file',
+            size: Number.isFinite(rawFile.size) ? rawFile.size : content.length,
+            content,
+            truncated: Boolean(rawFile.truncated),
+          });
+          if (attachments.length >= MAX_ATTACH_FILES) break;
+        }
+        if (attachments.length) message.attachments = attachments;
       }
       messages.push(message);
     }
@@ -368,6 +397,19 @@
     error.textContent = message || '';
   }
 
+  function googleSetupNoteHTML() {
+    if (googleClientId) return '';
+    return (
+      '<p class="auth-google-note">Google sign-in is not set up yet. Create a Google OAuth client ID, add this site to its authorized JavaScript origins, then add it as GOOGLE_CLIENT_ID in the Cloudflare Worker settings. ' +
+      '<a href="' + GOOGLE_SETUP_URL + '" target="_blank" rel="noopener">Open Google Cloud credentials</a>. You can sign up with email below now.</p>'
+    );
+  }
+
+  function updateGoogleSetupNote() {
+    const slot = $('auth-google-note-slot');
+    if (slot) slot.innerHTML = googleSetupNoteHTML();
+  }
+
   function renderAuthBody() {
     if (!els.authBody) return;
     if (account) {
@@ -391,6 +433,7 @@
     els.authBody.innerHTML =
       '<p class="modal-text">Use Google or your email to add your name and picture next to your messages. Your chats stay in this browser.</p>' +
       '<button class="btn-google" id="google-signin-btn" type="button">' + GOOGLE_G_SVG + '<span>Sign up with Google</span></button>' +
+      '<div id="auth-google-note-slot">' + googleSetupNoteHTML() + '</div>' +
       '<div class="auth-divider"><span>or use your email</span></div>' +
       '<form class="auth-form" id="email-auth-form" novalidate>' +
         '<label class="auth-label" for="auth-name">Name</label>' +
@@ -463,7 +506,8 @@
   function startGoogleSignIn() {
     authNotice('');
     if (!googleClientId) {
-      authNotice('Google sign-in is not set up yet. Add GOOGLE_CLIENT_ID to the Worker settings, or use your email below.');
+      updateGoogleSetupNote();
+      authNotice('Google sign-in is not set up yet. Follow the short steps under the button, or use your email below.');
       return;
     }
     loadGoogleScript().then((ready) => {
@@ -526,6 +570,7 @@
         if (data && typeof data.googleClientId === 'string') {
           googleClientId = data.googleClientId.trim();
           if (googleClientId) loadGoogleScript();
+          updateGoogleSetupNote();
         }
       })
       .catch(() => { /* local static preview has no Worker */ });
@@ -732,6 +777,25 @@
     body.appendChild(cursor);
   }
 
+  function formatBytes(value) {
+    const size = Number(value);
+    if (!Number.isFinite(size) || size < 0) return '';
+    if (size < 1024) return Math.round(size) + ' B';
+    if (size < 1024 * 1024) return (size / 1024).toFixed(size < 10240 ? 1 : 0) + ' KB';
+    return (size / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function messageFilesHTML(message) {
+    const files = Array.isArray(message.attachments) ? message.attachments : [];
+    if (!files.length) return '';
+    return '<div class="msg-files">' + files.map((file) =>
+      '<span class="msg-file" title="' + escapeHTML(file.name) + '">' + icon('file') +
+        '<span class="msg-file-name">' + escapeHTML(file.name) + '</span>' +
+        '<span class="msg-file-size">' + escapeHTML(formatBytes(file.size)) + (file.truncated ? ' · cut' : '') + '</span>' +
+      '</span>'
+    ).join('') + '</div>';
+  }
+
   function roleHeaderHTML(isUser, message, model) {
     if (isUser) return '<span class="msg-role">User</span>';
     return (
@@ -764,11 +828,14 @@
     const isUser = message.role === 'user';
     const model = MODELS[isUser ? null : (message.model || chat.model)] || MODELS[DEFAULT_MODEL];
     const isStreaming = Boolean(message.streaming);
+    const files = isUser ? messageFilesHTML(message) : '';
     let body;
     if (isStreaming) {
       body = message.content
         ? renderMarkdown(message.content) + '<span class="typing-cursor" aria-hidden="true"></span>'
         : thinkingHTML();
+    } else if (isUser && files && !message.content.trim()) {
+      body = '';
     } else {
       body = renderMarkdown(message.content || '*No response was saved.*');
     }
@@ -791,6 +858,7 @@
           avatar +
           '<div class="msg-main">' +
             '<header class="msg-header">' + header + '</header>' +
+            files +
             '<div class="message-body markdown"' + (isStreaming ? ' aria-live="off"' : '') + '>' + body + '</div>' +
             actions +
           '</div>' +
@@ -839,10 +907,11 @@
 
   function renderComposerState() {
     const streaming = Boolean(stream);
-    const hasText = els.promptInput.value.trim().length > 0;
+    const hasText = els.promptInput.value.trim().length > 0 || pendingFiles.length > 0;
     const chat = activeChat();
     const canRegenerate = !streaming && Boolean(chat) && chat.messages.some((message) => message.role === 'assistant');
     els.sendBtn.disabled = streaming || !hasText;
+    if (els.attachBtn) els.attachBtn.disabled = streaming;
     els.sendBtn.setAttribute('aria-label', 'Send message');
     els.sendBtn.title = 'Send message';
     if (els.stopBtn) els.stopBtn.hidden = !streaming;
@@ -879,17 +948,123 @@
     els.promptInput.style.overflowY = '';
   }
 
+  /* ------------------------------------------------------------ file attachments */
+
+  function isProbablyText(text) {
+    if (typeof text !== 'string') return false;
+    const sample = text.slice(0, 4096);
+    if (sample.indexOf('\u0000') !== -1) return false;
+    let bad = 0;
+    for (let i = 0; i < sample.length; i += 1) {
+      if (sample.charCodeAt(i) === 0xFFFD) bad += 1;
+    }
+    return sample.length === 0 || bad / sample.length < 0.02;
+  }
+
+  function pendingFilesHTML() {
+    return pendingFiles.map((file) =>
+      '<span class="attach-chip" data-file-id="' + escapeHTML(file.id) + '">' + icon('file') +
+        '<span class="attach-chip-name" title="' + escapeHTML(file.name) + '">' + escapeHTML(file.name) + '</span>' +
+        '<span class="attach-chip-size">' + escapeHTML(formatBytes(file.size)) + (file.truncated ? ' · cut' : '') + '</span>' +
+        '<button class="attach-chip-remove" type="button" data-action="remove-file" aria-label="Remove ' + escapeHTML(file.name) + '" title="Remove">' + icon('x') + '</button>' +
+      '</span>'
+    ).join('');
+  }
+
+  function renderPendingFiles() {
+    if (!els.attachList) return;
+    els.attachList.innerHTML = pendingFilesHTML();
+    els.attachList.hidden = pendingFiles.length === 0;
+  }
+
+  function removePendingFile(id) {
+    pendingFiles = pendingFiles.filter((file) => file.id !== id);
+    renderPendingFiles();
+    renderComposerState();
+  }
+
+  async function addFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    if (stream) {
+      showToast('Wait for the answer to finish before adding files');
+      return;
+    }
+    let added = 0;
+    let tooBig = 0;
+    let binary = 0;
+    let full = 0;
+    let cut = 0;
+    for (const file of files) {
+      if (pendingFiles.length >= MAX_ATTACH_FILES) { full += 1; continue; }
+      if (file.size > MAX_ATTACH_BYTES) { tooBig += 1; continue; }
+      let raw;
+      try {
+        raw = await file.text();
+      } catch (error) {
+        binary += 1;
+        continue;
+      }
+      if (!isProbablyText(raw)) { binary += 1; continue; }
+      const used = pendingFiles.reduce((sum, item) => sum + item.content.length, 0);
+      const room = MAX_ATTACH_TOTAL_CHARS - used;
+      if (room <= 0) { full += 1; continue; }
+      let content = raw;
+      let truncated = false;
+      if (content.length > MAX_ATTACH_CHARS) {
+        content = content.slice(0, MAX_ATTACH_CHARS);
+        truncated = true;
+      }
+      if (content.length > room) {
+        content = content.slice(0, room);
+        truncated = true;
+      }
+      pendingFiles.push({
+        id: uid(),
+        name: (file.name || 'file').slice(0, 80),
+        size: Number.isFinite(file.size) ? file.size : content.length,
+        content,
+        truncated,
+      });
+      added += 1;
+      if (truncated) cut += 1;
+    }
+    renderPendingFiles();
+    renderComposerState();
+    const notes = [];
+    if (tooBig) notes.push(tooBig + ' over 2 MB');
+    if (binary) notes.push(binary + ' not text (this model reads text only)');
+    if (full) notes.push('over the limit of ' + MAX_ATTACH_FILES + ' files or ' + Math.round(MAX_ATTACH_TOTAL_CHARS / 1000) + 'K characters');
+    if (cut) notes.push('long text was cut short');
+    if (notes.length) {
+      showToast((added ? 'Added ' + added + (added === 1 ? ' file. ' : ' files. ') : '') + 'Skipped: ' + notes.join(', '));
+    } else if (added) {
+      showToast(added === 1 ? 'File added' : added + ' files added');
+    }
+  }
+
   /* --------------------------------------------------------------- live answers */
+
+  function messageContentForAPI(message) {
+    const text = typeof message.content === 'string' ? message.content : '';
+    const files = Array.isArray(message.attachments) ? message.attachments : [];
+    if (!files.length) return text;
+    const blocks = files.map((file) => {
+      const note = file.truncated ? '\n[The rest of this file was cut off.]' : '';
+      return '--- Attached file: ' + file.name + ' ---\n' + file.content + note + '\n--- End of attached file: ' + file.name + ' ---';
+    });
+    return (text ? text + '\n\n' : '') + blocks.join('\n\n');
+  }
 
   function chatHistoryForAPI(chat) {
     return chat.messages
       .filter((message) => {
         if (message.streaming || message.failed) return false;
-        if (typeof message.content !== 'string' || !message.content.trim()) return false;
         if (message.role === 'assistant' && message.content === STOPPED_EMPTY_TEXT) return false;
+        if (!messageContentForAPI(message).trim()) return false;
         return message.role === 'user' || message.role === 'assistant';
       })
-      .map((message) => ({ role: message.role, content: message.content }))
+      .map((message) => ({ role: message.role, content: messageContentForAPI(message) }))
       .slice(-20);
   }
 
@@ -1194,15 +1369,17 @@
     if (stream) return;
     const input = els.promptInput;
     const fromInput = typeof explicitText !== 'string';
-    const text = (fromInput ? input.value : explicitText).trim();
-    if (!text) return;
+    const typed = (fromInput ? input.value : explicitText).trim();
+    const files = pendingFiles.slice();
+    if (!typed && !files.length) return;
+    const text = typed || (files.length === 1 ? 'Read the attached file.' : 'Read the attached files.');
 
     let chat = activeChat();
     if (!chat) {
       const now = Date.now();
       chat = {
         id: uid(),
-        title: deriveTitle(text),
+        title: deriveTitle(typed || (files.length === 1 ? files[0].name : text)),
         createdAt: now,
         updatedAt: now,
         model: state.model,
@@ -1214,7 +1391,20 @@
 
     const now = Date.now();
     chat.updatedAt = now;
-    chat.messages.push({ id: uid(), role: 'user', content: text, createdAt: now });
+    const userMessage = { id: uid(), role: 'user', content: text, createdAt: now };
+    if (files.length) {
+      userMessage.attachments = files.map((file) => ({
+        name: file.name,
+        size: file.size,
+        content: file.content,
+        truncated: file.truncated,
+      }));
+    }
+    chat.messages.push(userMessage);
+    if (files.length) {
+      pendingFiles = [];
+      renderPendingFiles();
+    }
 
     if (fromInput) {
       input.value = '';
@@ -1537,6 +1727,48 @@
       resizeComposer();
       renderComposerState();
     });
+    if (els.attachBtn && els.fileInput) {
+      els.attachBtn.addEventListener('click', () => {
+        if (stream) return;
+        els.fileInput.click();
+      });
+      els.fileInput.addEventListener('change', () => {
+        const chosen = Array.from(els.fileInput.files || []);
+        els.fileInput.value = '';
+        addFiles(chosen);
+      });
+    }
+    if (els.attachList) {
+      els.attachList.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-action="remove-file"]');
+        if (!button) return;
+        const chip = button.closest('[data-file-id]');
+        if (chip) removePendingFile(chip.dataset.fileId);
+      });
+    }
+    if (els.composerWrap) {
+      const hasFiles = (event) => Boolean(event.dataTransfer && Array.from(event.dataTransfer.types || []).indexOf('Files') !== -1);
+      els.composerWrap.addEventListener('dragenter', (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        els.composerWrap.classList.add('is-dragover');
+      });
+      els.composerWrap.addEventListener('dragover', (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        els.composerWrap.classList.add('is-dragover');
+      });
+      els.composerWrap.addEventListener('dragleave', (event) => {
+        if (event.relatedTarget && els.composerWrap.contains(event.relatedTarget)) return;
+        els.composerWrap.classList.remove('is-dragover');
+      });
+      els.composerWrap.addEventListener('drop', (event) => {
+        if (!event.dataTransfer || !event.dataTransfer.files || !event.dataTransfer.files.length) return;
+        event.preventDefault();
+        els.composerWrap.classList.remove('is-dragover');
+        addFiles(event.dataTransfer.files);
+      });
+    }
     els.promptInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
