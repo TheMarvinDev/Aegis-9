@@ -39,6 +39,8 @@
     <symbol id="i-thumb-down" viewBox="0 0 24 24"><path d="M17 13.5V4h3a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-3Zm0 0-3.6 6.3a1.8 1.8 0 0 1-3.4-1V15H5.4a2 2 0 0 1-2-2.4l1.3-6.8A2.4 2.4 0 0 1 7.1 4H17"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M20.5 11.5 12 20a5.2 5.2 0 0 1-7.4-7.4l8.8-8.8a3.5 3.5 0 0 1 5 5l-8.8 8.8a1.8 1.8 0 0 1-2.6-2.6l8-8"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></symbol>
   </svg>
 
   <div class="app" id="app">
@@ -107,7 +109,7 @@
       <main class="conversation" id="conversation" tabindex="-1"></main>
 
       <div class="composer-shell">
-        <div class="composer-wrap">
+        <div class="composer-wrap" id="composer-wrap">
           <div class="stop-row" id="stop-row" hidden>
             <button class="stop-btn" id="stop-btn" type="button" hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg>
@@ -118,14 +120,19 @@
               <span>Regenerate response</span>
             </button>
           </div>
+          <div class="attach-list" id="attach-list" aria-live="polite" hidden></div>
           <form class="composer" id="composer-form">
             <label class="sr-only" for="prompt-input">Message AEGIS-9</label>
+            <input id="file-input" class="sr-only" type="file" multiple hidden />
+            <button class="attach-btn" id="attach-btn" type="button" aria-label="Add files" title="Add files (text and code)">
+              <svg class="icon" aria-hidden="true"><use href="#i-paperclip"></use></svg>
+            </button>
             <textarea id="prompt-input" class="composer-input" rows="1" placeholder="Send a message…" maxlength="8000" autocomplete="off"></textarea>
             <button class="send-btn" id="send-btn" type="submit" aria-label="Send message" disabled>
               <svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg>
             </button>
           </form>
-          <p class="composer-hint">AEGIS-9 runs on Qwen via Cloudflare. Chats are stored in this browser.</p>
+          <p class="composer-hint">AEGIS-9 runs on Qwen via Cloudflare. Attach text or code files with the paperclip. Chats are stored in this browser.</p>
         </div>
       </div>
     </div>

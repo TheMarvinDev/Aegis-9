@@ -24,22 +24,24 @@ const DEFAULT_BASE_URL = 'https://api.inferway.ai/v1';
 const DEFAULT_MODEL = 'qwen/qwen4-35b-a3b-uncensored';
 const DEFAULT_MAX_TOKENS = 1200;
 const DEFAULT_REASONING_EFFORT = 'none';
-const MAX_BODY_CHARS = 100000;
+const MAX_BODY_CHARS = 200000;
 const MAX_MESSAGES = 20;
-const MAX_MESSAGE_CHARS = 8000;
-const MAX_TOTAL_CHARS = 24000;
+const MAX_MESSAGE_CHARS = 40000;
+const MAX_TOTAL_CHARS = 100000;
 
 const SYSTEM_PROMPTS = {
   core: [
     'You are AEGIS-9 Core, a helpful AI assistant in the AEGIS-9 web chat.',
     'Answer directly and clearly in plain language.',
     'Use short paragraphs and clean Markdown. Use fenced code blocks with a language tag for code.',
+    'Files attached by the user arrive as text between "--- Attached file: name ---" and "--- End of attached file: name ---" markers.',
     'If you are not sure, say so. Do not invent facts or citations.',
   ].join(' '),
   redline: [
     'You are AEGIS-9 Redline, a direct AI assistant in the AEGIS-9 web chat.',
     'Give short, blunt answers with no filler.',
     'Use concise Markdown and fenced code blocks with a language tag for code.',
+    'Files attached by the user arrive as text between "--- Attached file: name ---" and "--- End of attached file: name ---" markers.',
     'If you are not sure, say so. Do not invent facts or citations.',
   ].join(' '),
 };
@@ -82,7 +84,6 @@ function parseMessages(input) {
   if (!Array.isArray(input)) return { error: 'The request must include a messages array.' };
   if (!input.length) return { error: 'The messages array is empty.' };
   const messages = [];
-  let total = 0;
   for (const item of input.slice(-MAX_MESSAGES)) {
     if (!item || typeof item !== 'object') continue;
     if (item.role !== 'user' && item.role !== 'assistant') continue;
@@ -92,15 +93,21 @@ function parseMessages(input) {
     if (content.length > MAX_MESSAGE_CHARS) {
       return { error: 'A message is too long. Keep each message under ' + MAX_MESSAGE_CHARS + ' characters.' };
     }
-    total += content.length;
-    if (total > MAX_TOTAL_CHARS) {
-      return { error: 'This conversation is too long. Start a new chat to keep going.' };
-    }
     messages.push({ role: item.role, content });
   }
   if (!messages.length) return { error: 'No valid messages were found.' };
   if (messages[messages.length - 1].role !== 'user') return { error: 'The last message must come from the user.' };
-  return { messages };
+
+  // Keep the newest messages within the total budget; the newest message always stays.
+  const kept = [];
+  let total = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const content = messages[i].content;
+    if (kept.length && total + content.length > MAX_TOTAL_CHARS) break;
+    kept.unshift(messages[i]);
+    total += content.length;
+  }
+  return { messages: kept };
 }
 
 async function handleChat(request, env) {
