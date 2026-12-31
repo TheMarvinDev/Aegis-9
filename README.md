@@ -99,11 +99,24 @@ By default the bot sends the code to the public paiza.io API with the free guest
 
 The repository includes a responsive classic dark chat interface for AEGIS-9, designed after [LegacyGPT](https://github.com/Al33xxGubby3000/LegacyGPT). It uses a dark charcoal sidebar, alternating message rows, a darker background, a red AEGIS-9 mark, a centered model selector, Markdown with highlighted code blocks, classic starter cards, "Stop generating" and "Regenerate response" buttons, and Like / Dislike buttons on each assistant answer. Answers come from **Qwen** through a small Cloudflare Worker. The API key stays on the server.
 
-The page is static and has no dependencies. It stores chats and settings in the browser's localStorage (`aegis9.chat.state.v1`). When you send a message, it posts the recent conversation to `/api/chat` on the same site. The Worker in `worker.js` adds the AEGIS-9 system prompt and calls the OpenAI-compatible Qwen endpoint. The browser never sees `QWEN_API_KEY`.
+The page is static and has no dependencies. It stores chats and settings in the browser's localStorage, with a separate key for each account and one for guests. When you send a message, it posts the recent conversation to `/api/chat` on the same site. The Worker in `worker.js` adds the AEGIS-9 system prompt and calls the OpenAI-compatible Qwen endpoint. The browser never sees `QWEN_API_KEY`.
 
 You can attach text or code files to a message with the paperclip button or by dragging files onto the message box. Up to 5 files per message, up to 2 MB each. The first 10,000 characters of each file are sent to the model inside the message, and a note marks text that was cut short. Images and other binary files are not sent because this model reads text only. Attached files stay in this browser with the chat and show as file chips on the user message. The Worker accepts larger messages and keeps the newest messages that fit its limit.
 
 Users can sign up or log in with Google or with their own email. The name and picture show in the sidebar and next to their messages. Email sign-up gets a profile picture from Gravatar for that address, or a generated avatar. The profile is stored in this browser only (`aegis9.account.v1`); there is no password and no server account. Google sign-in uses Google Identity Services and needs a public OAuth client ID in `GOOGLE_CLIENT_ID`. Without it, the account dialog shows a short setup note with a link to Google Cloud and email sign-up still works.
+
+### Sync chats with a Google account
+
+When you sign in with Google, your chats sync to Cloudflare and open on any device where you sign in with the same Google account. Email sign-up stays in this browser only, because there is no password or email check for it. The account dialog has a **Sign in with Google to sync** button for email profiles.
+
+How it works:
+
+- Local chats are kept per account in localStorage. Guest chats are moved into the account when you first sign in with Google or email in this browser.
+- On sign-in, the page posts the chats and delete marks to `/api/history` with the Google access token. The Worker checks the token with Google, gets the stable Google user id (`sub`), and uses one Durable Object per user to merge and store the chats in SQLite. The reply is the merged history, so a new device gets the chats from the account.
+- Changes push to `/api/history` about 2 seconds after you edit, rename, delete or finish an answer. The page also pulls changes when it loads and when you return to the tab or window. Each chat has an `updatedAt` time and deletes are kept as short marks, so the newest copy wins and a delete on one device removes the chat on the others.
+- The Google access token is kept in this browser (`aegis9.google.token.v1`) until it expires, about one hour. After that, sync pauses and the account dialog shows **Reconnect Google**. Signing out clears the token and returns the page to guest chats; chats saved with Google stay in Cloudflare.
+- Each chat sent for sync is capped at 1.5 MB and the request at 8 MB. Chats over the cap stay in this browser only.
+- Local static preview (`python3 -m http.server`) has no `/api/history`, so Google sync needs the deployed Worker.
 
 If `/api/chat` is not available (for example on `python3 -m http.server`), the page falls back to local demo answers and marks the reply as a local demo reply.
 
@@ -116,8 +129,8 @@ If the Worker is already connected to this GitHub repository (Workers Builds):
 1. Open the Worker `aegis-9` in the Cloudflare dashboard: **Workers & Pages -> aegis-9 -> Settings -> Variables and Secrets**.
 2. Add `QWEN_API_KEY` as a **Secret**. Use the same Inferway key as the bot. This is required.
 3. Optional variables: `QWEN_BASE_URL` (default `https://api.inferway.ai/v1`), `QWEN_MODEL` (default `qwen/qwen4-35b-a3b-uncensored`), `QWEN_MAX_TOKENS` (default `1200`), and `QWEN_REASONING_EFFORT` (default `none`).
-4. Optional Google sign-in: create an OAuth 2.0 **Web application** client ID in Google Cloud Console. Add `https://aegis-9.themarvin-dev.workers.dev` (and `http://localhost:8788` for local use) to **Authorized JavaScript origins**. Then add the client ID as a plain variable `GOOGLE_CLIENT_ID` in the Worker settings. The ID is public, not a secret.
-5. Save the variables and retry the latest deployment if the dashboard asks for a new deploy. Each push to `main` runs `npx wrangler deploy` and deploys the website and `/api/chat` together.
+4. Optional Google sign-in and chat sync: create an OAuth 2.0 **Web application** client ID in Google Cloud Console. Add `https://aegis-9.themarvin-dev.workers.dev` (and `http://localhost:8788` for local use) to **Authorized JavaScript origins**. Then add the client ID as a plain variable `GOOGLE_CLIENT_ID` in the Worker settings. The ID is public, not a secret. `wrangler.jsonc` also declares the `CHAT_HISTORY` Durable Object binding and its SQLite migration; `npx wrangler deploy` creates it on deploy, with no dashboard step. Chat sync needs the Durable Object support on the Cloudflare plan.
+5. Save the variables and retry the latest deployment if the dashboard asks for a new deploy. Each push to `main` runs `npx wrangler deploy` and deploys the website, `/api/chat`, `/api/config` and `/api/history` together.
 6. Open the Worker URL from the dashboard and send a message.
 
 To connect a new Worker: open **Workers & Pages**, select **Create application**, then **Import a repository** / **Connect to Git**, choose `TheMarvinDev/Aegis-9`, keep the default deploy command `npx wrangler deploy`, and leave the build command empty. Then add `QWEN_API_KEY` as a Secret before testing chat.
@@ -157,8 +170,8 @@ Web files:
 - `markdown.js` — safe Markdown renderer and syntax highlighter.
 - `responses.js` — starter cards and local fallback answers for Core and Redline.
 - `app.js` — state, localStorage, chat list, file attachments, Qwen request, streaming, regenerate, feedback, account sign-up, copy and dialogs.
-- `worker.js` — Cloudflare Worker entry point that serves `/api/chat` and `/api/config`, keeps `QWEN_API_KEY` on the server, and calls Qwen.
-- `wrangler.jsonc` — Cloudflare Worker and static asset settings.
+- `worker.js` — Cloudflare Worker entry point that serves `/api/chat`, `/api/config` and `/api/history`, keeps `QWEN_API_KEY` on the server, calls Qwen, verifies Google tokens, and holds the `ChatHistory` Durable Object that stores synced chats.
+- `wrangler.jsonc` — Cloudflare Worker, Durable Object binding and migration, and static asset settings.
 - `.assetsignore` — files kept out of the public static website upload.
 - `assets/aegis-mark.svg` — red AEGIS-9 mark used on the assistant avatar and emblem. Each mark also has an inline SVG fallback.
 
@@ -255,9 +268,9 @@ index.html          Web interface page shell and dialogs
 styles.css          Web interface theme and layout
 markdown.js         Web Markdown renderer and syntax highlighter
 responses.js        Web starter cards and local fallback answers
-app.js              Web state, storage, Qwen request, streaming and interactions
-worker.js           Cloudflare Worker entry point, /api/chat and /api/config routes (keeps QWEN_API_KEY server-side)
-wrangler.jsonc      Workers Builds and static assets configuration
+app.js              Web state, per-account storage, Google chat sync, Qwen request, streaming and interactions
+worker.js           Cloudflare Worker entry point, /api/chat, /api/config and /api/history routes, plus the ChatHistory Durable Object
+wrangler.jsonc      Workers Builds, Durable Object binding, and static assets configuration
 .assetsignore       Files kept out of the public static asset upload
 assets/aegis-mark.svg  Red AEGIS-9 mark for the web interface
 ```

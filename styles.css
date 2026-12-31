@@ -1313,6 +1313,11 @@ a { color: #9ECBFF; }
 .auth-submit { width: 100%; }
 .auth-note { margin: 16px 0 0; }
 
+.auth-sync-note { margin: 0 0 12px; }
+.auth-sync-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.auth-sync-actions .btn { flex: 1 1 auto; }
+.auth-sync-actions [hidden] { display: none; }
+
 .auth-profile { display: flex; align-items: center; gap: 14px; padding: 2px 0 18px; }
 .auth-profile .pfp { width: 56px; height: 56px; border-radius: 8px; font-size: 20px; }
 .auth-profile-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

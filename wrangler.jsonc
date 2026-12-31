@@ -5,6 +5,20 @@
   "vars": {
     "GOOGLE_CLIENT_ID": "263731714884-r9093n4qsedhla2aisnl8vti5lasc1qt.apps.googleusercontent.com"
   },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHAT_HISTORY",
+        "class_name": "ChatHistory"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ChatHistory"]
+    }
+  ],
   "previews": {},
   "assets": {
     "directory": "./",

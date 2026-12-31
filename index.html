@@ -132,7 +132,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg>
             </button>
           </form>
-          <p class="composer-hint">AEGIS-9 runs on Qwen via Cloudflare. Attach text or code files with the paperclip. Chats are stored in this browser.</p>
+          <p class="composer-hint">AEGIS-9 runs on Qwen via Cloudflare. Attach text or code files with the paperclip. Chats stay in this browser, or sync with Google when you sign in.</p>
         </div>
       </div>
     </div>
@@ -175,9 +175,9 @@
         <div class="settings-row"><dt>Model profile</dt><dd id="settings-model">AEGIS-9 Core</dd></div>
         <div class="settings-row"><dt>Answers</dt><dd>Qwen via Cloudflare</dd></div>
         <div class="settings-row"><dt>Account</dt><dd id="settings-account">Guest</dd></div>
-        <div class="settings-row"><dt>Storage</dt><dd>This browser only</dd></div>
+        <div class="settings-row"><dt>Chat sync</dt><dd id="settings-sync">This browser only</dd></div>
       </dl>
-      <p class="modal-note">Chats, settings and your account profile are saved in this browser with localStorage. Answers come from Qwen through a Cloudflare Worker. Your messages go to the model service to generate answers; your API key stays on the server.</p>
+      <p class="modal-note">Chats, settings and your account profile are saved in this browser with localStorage. When you sign in with Google, your chats also sync to your Google account and open on any device where you sign in with the same account. Email sign-up stays in this browser only. Answers come from Qwen through a Cloudflare Worker. Your messages go to the model service to generate answers; your API key stays on the server.</p>
       <div class="modal-actions">
         <button class="btn btn-danger-ghost" id="settings-clear" type="button">Clear all chats</button>
         <button class="btn btn-primary" id="settings-done" type="button">Done</button>
