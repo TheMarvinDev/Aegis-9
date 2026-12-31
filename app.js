@@ -11,6 +11,9 @@
   const ACCOUNT_KEY = 'aegis9.account.v1';
   const CHAT_ENDPOINT = '/api/chat';
   const CONFIG_ENDPOINT = '/api/config';
+  const HISTORY_ENDPOINT = '/api/history';
+  const TOKEN_KEY = 'aegis9.google.token.v1';
+  const STATE_SCOPE_PREFIX = 'aegis9.chat.state.v2:';
   const GOOGLE_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
   const DEFAULT_MODEL = 'core';
   const STOPPED_EMPTY_TEXT = '*Generation stopped before any output.*';
@@ -77,6 +80,7 @@
     settingsClear: $('settings-clear'),
     settingsModel: $('settings-model'),
     settingsAccount: $('settings-account'),
+    settingsSync: $('settings-sync'),
     authDialog: $('auth-dialog'),
     authTitle: $('auth-title'),
     authBody: $('auth-body'),
@@ -85,6 +89,7 @@
 
   const mobileMedia = window.matchMedia(MOBILE_QUERY);
 
+  let account = loadAccount();
   let state = loadState();
   let stream = null;
   let autoFollow = true;
@@ -93,10 +98,16 @@
   let renameChatId = null;
   let lastStreamPersist = 0;
   let storageWarned = false;
-  let account = loadAccount();
   let googleClientId = '';
   let googleScriptPromise = null;
   let pendingFiles = [];
+  let applyingRemote = false;
+  let syncTimer = null;
+  let syncInFlight = false;
+  let syncAgain = false;
+  let syncState = 'idle';
+  let lastPullAt = 0;
+  let expiredToastShown = false;
 
   /* ------------------------------------------------------------------ helpers */
 
@@ -127,7 +138,7 @@
   }
 
   function freshState() {
-    return { chats: [], activeChatId: null, model: DEFAULT_MODEL, sidebarCollapsed: false, search: '' };
+    return { chats: [], activeChatId: null, model: DEFAULT_MODEL, sidebarCollapsed: false, search: '', deleted: {} };
   }
 
   function deriveTitle(text) {
@@ -210,11 +221,25 @@
     };
   }
 
-  function loadState() {
+  function accountScope(acc) {
+    if (!acc) return '';
+    const id = String(acc.email || acc.sub || '').trim().toLowerCase();
+    return (acc.provider === 'google' ? 'g:' : 'e:') + id;
+  }
+
+  function stateKeyFor(acc) {
+    const scope = accountScope(acc);
+    return scope ? STATE_SCOPE_PREFIX + scope : STORAGE_KEY;
+  }
+
+  function readKey(key) {
+    try { return localStorage.getItem(key); } catch (error) { return null; }
+  }
+
+  function parseStoredState(raw) {
     const base = freshState();
+    if (!raw) return base;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return base;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return base;
 
@@ -227,6 +252,12 @@
         seen.add(chat.id);
         chats.push(chat);
       }
+      const deleted = {};
+      if (parsed.deleted && typeof parsed.deleted === 'object' && !Array.isArray(parsed.deleted)) {
+        for (const [id, at] of Object.entries(parsed.deleted)) {
+          if (typeof id === 'string' && id && Number.isFinite(at)) deleted[id] = at;
+        }
+      }
       const active = chats.find((chat) => chat.id === parsed.activeChatId) || null;
       return {
         chats,
@@ -234,19 +265,37 @@
         model: active ? active.model : storedModel,
         sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
         search: '',
+        deleted,
       };
     } catch (error) {
       return base;
     }
   }
 
+  function loadState() {
+    const key = stateKeyFor(account);
+    let raw = readKey(key);
+    if (!raw && account) {
+      const legacy = readKey(STORAGE_KEY);
+      if (legacy) {
+        raw = legacy;
+        try {
+          localStorage.setItem(key, legacy);
+          localStorage.removeItem(STORAGE_KEY);
+        } catch (error) { /* ignore */ }
+      }
+    }
+    return parseStoredState(raw);
+  }
+
   function persist() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      localStorage.setItem(stateKeyFor(account), JSON.stringify({
         chats: state.chats,
         activeChatId: state.activeChatId,
         model: state.model,
         sidebarCollapsed: state.sidebarCollapsed,
+        deleted: state.deleted || {},
       }));
     } catch (error) {
       if (!storageWarned) {
@@ -254,6 +303,7 @@
         showToast('Could not save. Browser storage is unavailable or full.');
       }
     }
+    if (!applyingRemote) scheduleSync();
   }
 
   /* -------------------------------------------------------------------- account */
@@ -280,6 +330,7 @@
         email,
         picture: typeof parsed.picture === 'string' ? parsed.picture : '',
         provider: parsed.provider === 'google' ? 'google' : 'email',
+        sub: parsed.provider === 'google' && typeof parsed.sub === 'string' ? parsed.sub : '',
       };
     } catch (error) {
       return null;
@@ -291,6 +342,236 @@
       if (account) localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account));
       else localStorage.removeItem(ACCOUNT_KEY);
     } catch (error) { /* ignore */ }
+  }
+
+  /* --------------------------------------------------------------- cloud sync */
+
+  function saveGoogleToken(accessToken, expiresIn) {
+    const seconds = Number(expiresIn);
+    const lifetime = Number.isFinite(seconds) && seconds > 0 ? seconds : 3600;
+    try {
+      localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: accessToken, expiresAt: Date.now() + lifetime * 1000 }));
+    } catch (error) { /* ignore */ }
+  }
+
+  function loadGoogleToken() {
+    try {
+      const raw = localStorage.getItem(TOKEN_KEY);
+      if (!raw) return '';
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.token !== 'string' || !parsed.token) return '';
+      if (!Number.isFinite(parsed.expiresAt) || parsed.expiresAt <= Date.now() + 30000) {
+        localStorage.removeItem(TOKEN_KEY);
+        return '';
+      }
+      return parsed.token;
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function clearGoogleToken() {
+    try { localStorage.removeItem(TOKEN_KEY); } catch (error) { /* ignore */ }
+  }
+
+  function markDeleted(ids) {
+    if (!state.deleted || typeof state.deleted !== 'object') state.deleted = {};
+    const now = Date.now();
+    for (const id of ids) {
+      if (typeof id === 'string' && id) state.deleted[id] = now;
+    }
+  }
+
+  function mergeStates(a, b) {
+    const first = a || freshState();
+    const second = b || freshState();
+    const chats = new Map();
+    const addChat = (chat) => {
+      if (!chat || typeof chat.id !== 'string' || !chat.id) return;
+      const prev = chats.get(chat.id);
+      if (!prev || chat.updatedAt >= prev.updatedAt) chats.set(chat.id, chat);
+    };
+    (first.chats || []).forEach(addChat);
+    (second.chats || []).forEach(addChat);
+
+    const deleted = {};
+    const addDeleted = (source) => {
+      if (!source || typeof source !== 'object') return;
+      for (const [id, at] of Object.entries(source)) {
+        if (!id || !Number.isFinite(at)) continue;
+        if (!deleted[id] || at > deleted[id]) deleted[id] = at;
+      }
+    };
+    addDeleted(first.deleted);
+    addDeleted(second.deleted);
+    for (const [id, at] of Object.entries(deleted)) {
+      const chat = chats.get(id);
+      if (chat && chat.updatedAt <= at) chats.delete(id);
+    }
+
+    const list = [...chats.values()];
+    let activeId = null;
+    if (first.activeChatId && chats.has(first.activeChatId)) activeId = first.activeChatId;
+    else if (second.activeChatId && chats.has(second.activeChatId)) activeId = second.activeChatId;
+    const fallbackModel = MODELS[first.model] ? first.model : DEFAULT_MODEL;
+    return {
+      chats: list,
+      activeChatId: activeId,
+      model: activeId && chats.get(activeId).model ? chats.get(activeId).model : fallbackModel,
+      sidebarCollapsed: Boolean(first.sidebarCollapsed),
+      search: '',
+      deleted,
+    };
+  }
+
+  function syncSummaryText() {
+    if (!account) return 'Off · sign in with Google to sync';
+    if (account.provider !== 'google') return 'This browser only';
+    if (!loadGoogleToken()) return 'Paused · reconnect Google';
+    if (syncState === 'syncing') return 'Syncing…';
+    if (syncState === 'error') return 'Sync failed · will retry';
+    return 'On with Google';
+  }
+
+  function syncStatusText() {
+    if (!account) return '';
+    if (account.provider !== 'google') return 'Chats stay in this browser. Sign in with Google to sync them across devices.';
+    if (!loadGoogleToken()) return 'Sync is paused. Click “Reconnect Google” to load and save your chats on this account.';
+    if (syncState === 'syncing') return 'Syncing chats…';
+    if (syncState === 'error') return 'Sync failed. Your chats are saved in this browser. It will try again when you return or send a message.';
+    return 'Chats sync to your Google account. Sign in with the same Google account on any device to see them.';
+  }
+
+  function updateSyncUI() {
+    const note = $('auth-sync-note');
+    if (note) note.textContent = syncStatusText();
+    const hasToken = Boolean(account && account.provider === 'google' && loadGoogleToken());
+    const reconnect = $('google-reconnect-btn');
+    if (reconnect) reconnect.hidden = hasToken;
+    const syncBtn = $('sync-now-btn');
+    if (syncBtn) syncBtn.disabled = !hasToken || syncState === 'syncing';
+    if (els.settingsSync) els.settingsSync.textContent = syncSummaryText();
+  }
+
+  function scheduleSync(delay) {
+    if (!account || account.provider !== 'google') return;
+    if (applyingRemote) return;
+    window.clearTimeout(syncTimer);
+    syncTimer = window.setTimeout(() => {
+      syncTimer = null;
+      if (stream) { scheduleSync(1500); return; }
+      syncHistory();
+    }, typeof delay === 'number' ? delay : 1800);
+  }
+
+  function applyServerState(data) {
+    const model = state.model;
+    const serverChats = [];
+    const seen = new Set();
+    for (const raw of data.chats) {
+      const chat = sanitizeChat(raw, model);
+      if (!chat || seen.has(chat.id)) continue;
+      seen.add(chat.id);
+      serverChats.push(chat);
+    }
+    const serverDeleted = {};
+    if (data.deleted && typeof data.deleted === 'object' && !Array.isArray(data.deleted)) {
+      for (const [id, at] of Object.entries(data.deleted)) {
+        if (typeof id === 'string' && id && Number.isFinite(at)) serverDeleted[id] = at;
+      }
+    }
+
+    const merged = new Map();
+    const add = (chat) => {
+      const prev = merged.get(chat.id);
+      if (!prev || chat.updatedAt > prev.updatedAt) merged.set(chat.id, chat);
+    };
+    serverChats.forEach(add);
+    for (const chat of state.chats) {
+      if (serverDeleted[chat.id] && serverDeleted[chat.id] >= chat.updatedAt) continue;
+      add(chat);
+    }
+    const chats = [...merged.values()].filter((chat) => !(serverDeleted[chat.id] && serverDeleted[chat.id] >= chat.updatedAt));
+
+    let activeId = state.activeChatId;
+    if (!chats.some((chat) => chat.id === activeId)) {
+      chats.sort((a, b) => b.updatedAt - a.updatedAt);
+      activeId = chats.length ? chats[0].id : null;
+    }
+    const active = chats.find((chat) => chat.id === activeId) || null;
+    const before = JSON.stringify({ chats: state.chats, deleted: state.deleted || {}, active: state.activeChatId });
+    const after = JSON.stringify({ chats, deleted: serverDeleted, active: activeId });
+    state.chats = chats;
+    state.deleted = serverDeleted;
+    state.activeChatId = activeId;
+    state.model = active ? active.model : model;
+    if (before === after) return;
+
+    applyingRemote = true;
+    persist();
+    applyingRemote = false;
+    renderAll();
+    if (active && autoFollow) scrollToBottom();
+  }
+
+  async function syncHistory() {
+    if (!account || account.provider !== 'google') return;
+    if (syncInFlight) { syncAgain = true; return; }
+    const token = loadGoogleToken();
+    if (!token) { syncState = 'expired'; updateSyncUI(); return; }
+    if (stream) { scheduleSync(1500); return; }
+    const startedFor = account;
+
+    syncInFlight = true;
+    syncState = 'syncing';
+    updateSyncUI();
+    try {
+      const response = await fetch(HISTORY_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: 'Bearer ' + token,
+        },
+        body: JSON.stringify({ chats: state.chats, deleted: state.deleted || {} }),
+      });
+      if (account !== startedFor) return;
+      if (response.status === 401) {
+        clearGoogleToken();
+        syncState = 'expired';
+        if (!expiredToastShown) {
+          expiredToastShown = true;
+          showToast('Google sign-in expired. Reconnect Google in your account to sync chats.');
+        }
+        return;
+      }
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || !Array.isArray(data.chats)) throw new Error('sync failed');
+      if (stream) {
+        syncAgain = true;
+      } else {
+        applyServerState(data);
+        syncState = 'synced';
+      }
+    } catch (error) {
+      syncState = 'error';
+    } finally {
+      syncInFlight = false;
+      updateSyncUI();
+      if (syncAgain) {
+        syncAgain = false;
+        scheduleSync(1200);
+      }
+    }
+  }
+
+  function pullSync() {
+    if (!account || account.provider !== 'google' || stream) return;
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastPullAt < 20000) return;
+    lastPullAt = now;
+    syncHistory();
   }
 
   function initialsFor(value) {
@@ -359,6 +640,7 @@
     }
 
     if (els.settingsAccount) els.settingsAccount.textContent = account ? account.email : 'Guest';
+    if (typeof updateSyncUI === 'function') updateSyncUI();
   }
 
   function refreshAccountUI() {
@@ -371,19 +653,44 @@
   }
 
   function setAccount(next, toastText) {
-    account = next;
-    saveAccount();
+    const old = account;
+    if (!next) return;
+    if (!old) {
+      const merged = mergeStates(state, parseStoredState(readKey(stateKeyFor(next))));
+      account = next;
+      saveAccount();
+      state = merged;
+      try { localStorage.removeItem(STORAGE_KEY); } catch (error) { /* ignore */ }
+      applyingRemote = true;
+      persist();
+      applyingRemote = false;
+    } else {
+      account = next;
+      saveAccount();
+      state = parseStoredState(readKey(stateKeyFor(account)));
+    }
     if (els.authDialog && els.authDialog.open) els.authDialog.close();
-    refreshAccountUI();
+    renderAll();
+    renderAccountUI();
+    updateSyncUI();
     if (toastText) showToast(toastText);
   }
 
   function signOut() {
     if (!account) return;
+    persist();
+    window.clearTimeout(syncTimer);
+    syncTimer = null;
+    if (account.provider === 'google') clearGoogleToken();
     account = null;
     saveAccount();
+    syncState = 'idle';
+    expiredToastShown = false;
+    state = loadState();
     if (els.authDialog && els.authDialog.open) els.authDialog.close();
-    refreshAccountUI();
+    renderAll();
+    renderAccountUI();
+    updateSyncUI();
     showToast('Signed out');
   }
 
@@ -413,25 +720,34 @@
   function renderAuthBody() {
     if (!els.authBody) return;
     if (account) {
+      const isGoogle = account.provider === 'google';
       els.authTitle.textContent = 'Your account';
       els.authBody.innerHTML =
         '<div class="auth-profile">' + pfpHTML(account) +
           '<div class="auth-profile-meta">' +
             '<span class="auth-profile-name">' + escapeHTML(account.name) + '</span>' +
             '<span class="auth-profile-mail">' + escapeHTML(account.email) + '</span>' +
-            '<span class="auth-provider">Signed in with ' + (account.provider === 'google' ? 'Google' : 'email') + '</span>' +
+            '<span class="auth-provider">Signed in with ' + (isGoogle ? 'Google' : 'email') + '</span>' +
           '</div>' +
+        '</div>' +
+        '<p class="modal-note auth-sync-note" id="auth-sync-note">' + escapeHTML(syncStatusText()) + '</p>' +
+        '<div class="auth-sync-actions">' +
+          (isGoogle
+            ? '<button class="btn btn-ghost" id="google-reconnect-btn" type="button">Reconnect Google</button>' +
+              '<button class="btn btn-ghost" id="sync-now-btn" type="button">Sync now</button>'
+            : '<button class="btn btn-ghost" id="google-use-btn" type="button">Sign in with Google to sync</button>') +
         '</div>' +
         '<div class="modal-actions">' +
           '<button class="btn btn-danger-ghost" id="signout-btn" type="button">Sign out</button>' +
           '<button class="btn btn-primary" id="auth-done-btn" type="button">Done</button>' +
         '</div>';
+      updateSyncUI();
       return;
     }
 
     els.authTitle.textContent = 'Sign up or log in';
     els.authBody.innerHTML =
-      '<p class="modal-text">Use Google or your email to add your name and picture next to your messages. Your chats stay in this browser.</p>' +
+      '<p class="modal-text">Use Google to save your chats to your account and open them on any device. Email keeps your profile in this browser only.</p>' +
       '<button class="btn-google" id="google-signin-btn" type="button">' + GOOGLE_G_SVG + '<span>Sign up with Google</span></button>' +
       '<div id="auth-google-note-slot">' + googleSetupNoteHTML() + '</div>' +
       '<div class="auth-divider"><span>or use your email</span></div>' +
@@ -443,7 +759,7 @@
         '<p class="auth-error" id="auth-error" role="alert" hidden></p>' +
         '<button class="btn btn-primary auth-submit" type="submit">Continue with email</button>' +
       '</form>' +
-      '<p class="modal-note auth-note">Email sign-up is saved in this browser only. Your picture comes from Gravatar, or a generated avatar if you have none.</p>';
+      '<p class="modal-note auth-note">Google sign-in syncs your chats and keeps a sign-in token in this browser until it expires. Email sign-up is saved in this browser only. Your picture comes from Gravatar, or a generated avatar if you have none.</p>';
   }
 
   function openAccountDialog() {
@@ -503,6 +819,76 @@
     return googleScriptPromise;
   }
 
+  function completeGoogleSignIn(info, accessToken, expiresIn) {
+    const email = info && typeof info.email === 'string' ? info.email.trim() : '';
+    if (!email) {
+      authNotice('Could not read your Google profile. Try again.');
+      return;
+    }
+    const displayName = typeof info.name === 'string' && info.name.trim() ? info.name.trim() : email.split('@')[0];
+    const next = {
+      name: displayName,
+      email,
+      picture: typeof info.picture === 'string' ? info.picture : '',
+      provider: 'google',
+      sub: typeof info.sub === 'string' ? info.sub : '',
+    };
+    const old = account;
+    const sameEmail = Boolean(old && old.provider === 'google' && old.email && old.email.toLowerCase() === email.toLowerCase());
+    const sameGoogle = Boolean(old && old.provider === 'google' && ((old.sub && next.sub && old.sub === next.sub) || sameEmail));
+
+    if (sameGoogle) {
+      account = next;
+      saveAccount();
+      saveGoogleToken(accessToken, expiresIn);
+      expiredToastShown = false;
+      if (els.authDialog && els.authDialog.open) els.authDialog.close();
+      renderAccountUI();
+      updateSyncUI();
+      showToast('Google reconnected');
+      syncHistory();
+      return;
+    }
+
+    if (!old || old.provider === 'email') {
+      // Move the chats from this browser (guest or email profile) into the Google account.
+      if (!old) persist();
+      const stored = parseStoredState(readKey(stateKeyFor(next)));
+      const merged = mergeStates(state, stored);
+      account = next;
+      saveAccount();
+      saveGoogleToken(accessToken, expiresIn);
+      expiredToastShown = false;
+      state = merged;
+      if (!old) {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (error) { /* ignore */ }
+      }
+      applyingRemote = true;
+      persist();
+      applyingRemote = false;
+      if (els.authDialog && els.authDialog.open) els.authDialog.close();
+      renderAll();
+      renderAccountUI();
+      updateSyncUI();
+      showToast('Signed in as ' + displayName);
+      syncHistory();
+      return;
+    }
+
+    // A different Google account: keep each account's chats separate.
+    account = next;
+    saveAccount();
+    saveGoogleToken(accessToken, expiresIn);
+    expiredToastShown = false;
+    state = parseStoredState(readKey(stateKeyFor(account)));
+    if (els.authDialog && els.authDialog.open) els.authDialog.close();
+    renderAll();
+    renderAccountUI();
+    updateSyncUI();
+    showToast('Signed in as ' + displayName);
+    syncHistory();
+  }
+
   function startGoogleSignIn() {
     authNotice('');
     if (!googleClientId) {
@@ -516,19 +902,22 @@
         authNotice('Could not load Google sign-in. Check your connection and try again.');
         return;
       }
-      const button = $('google-signin-btn');
+      const button = document.querySelector('#google-signin-btn, #google-reconnect-btn, #google-use-btn');
       if (button) button.disabled = true;
+      const resetButton = () => { if (button) button.disabled = false; };
       const client = oauth2.initTokenClient({
         client_id: googleClientId,
         scope: 'openid email profile',
         callback: (response) => {
           if (!response || response.error || !response.access_token) {
-            if (button) button.disabled = false;
+            resetButton();
             authNotice('Google sign-in was cancelled or blocked. Try again.');
             return;
           }
+          const accessToken = response.access_token;
+          const expiresIn = response.expires_in;
           fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: 'Bearer ' + response.access_token },
+            headers: { Authorization: 'Bearer ' + accessToken },
           })
             .then((res) => {
               if (!res.ok) throw new Error('bad status');
@@ -536,28 +925,22 @@
             })
             .then((info) => {
               if (!info || typeof info.email !== 'string' || !info.email) throw new Error('no email');
-              const displayName = typeof info.name === 'string' && info.name.trim() ? info.name.trim() : info.email.split('@')[0];
-              setAccount({
-                name: displayName,
-                email: info.email,
-                picture: typeof info.picture === 'string' ? info.picture : '',
-                provider: 'google',
-              }, 'Signed in as ' + displayName);
+              completeGoogleSignIn(info, accessToken, expiresIn);
             })
             .catch(() => {
-              if (button) button.disabled = false;
+              resetButton();
               authNotice('Could not read your Google profile. Try again.');
             });
         },
         error_callback: () => {
-          if (button) button.disabled = false;
+          resetButton();
           authNotice('Google sign-in failed or the popup was blocked. Try again.');
         },
       });
       try {
         client.requestAccessToken({ prompt: 'select_account' });
       } catch (error) {
-        if (button) button.disabled = false;
+        resetButton();
         authNotice('Google sign-in failed. Try again.');
       }
     });
@@ -738,7 +1121,7 @@
   function selectModel(modelId) {
     if (!MODELS[modelId]) return;
     const chat = activeChat();
-    if (chat) chat.model = modelId;
+    if (chat) { chat.model = modelId; chat.updatedAt = Date.now(); }
     state.model = modelId;
     closeModelMenu({ returnFocus: true });
     renderTopbar();
@@ -1142,6 +1525,7 @@
       delete message.streaming;
       message.failed = true;
       message.content = '**Live answer failed.** ' + (errorText || 'Try again.');
+      if (chat) chat.updatedAt = Date.now();
     }
 
     persist();
@@ -1259,6 +1643,7 @@
     const message = chat ? chat.messages.find((item) => item.id === messageId) : null;
     if (message) {
       delete message.streaming;
+      if (chat) chat.updatedAt = Date.now();
       if (stopped) {
         message.stopped = true;
         if (!message.content.trim()) message.content = STOPPED_EMPTY_TEXT;
@@ -1464,6 +1849,7 @@
       }
       stream = null;
     }
+    markDeleted(state.chats.map((chat) => chat.id));
     state.chats = [];
     state.activeChatId = null;
     state.search = '';
@@ -1507,6 +1893,7 @@
       }
       stream = null;
     }
+    markDeleted([chatId]);
     state.chats = state.chats.filter((item) => item.id !== chatId);
 
     if (wasActive) {
@@ -1670,6 +2057,7 @@
     const next = message.feedback === value ? null : value;
     if (next) message.feedback = next;
     else delete message.feedback;
+    chat.updatedAt = Date.now();
     persist();
     const article = els.conversation.querySelector('[data-message-id="' + cssEscape(messageId) + '"]');
     if (article) updateFeedbackUI(article, message);
@@ -1693,7 +2081,8 @@
     if (els.authClose) els.authClose.addEventListener('click', () => els.authDialog.close());
     if (els.authBody) {
       els.authBody.addEventListener('click', (event) => {
-        if (event.target.closest('#google-signin-btn')) { startGoogleSignIn(); return; }
+        if (event.target.closest('#google-signin-btn') || event.target.closest('#google-reconnect-btn') || event.target.closest('#google-use-btn')) { startGoogleSignIn(); return; }
+        if (event.target.closest('#sync-now-btn')) { syncHistory(); return; }
         if (event.target.closest('#signout-btn')) { signOut(); return; }
         if (event.target.closest('#auth-done-btn')) els.authDialog.close();
       });
@@ -1868,6 +2257,7 @@
       els.renameDialog.close();
       if (!chat) return;
       chat.title = title.slice(0, 80);
+      chat.updatedAt = Date.now();
       persist();
       renderChatList();
       showToast('Chat renamed');
@@ -1919,6 +2309,11 @@
     renderComposerState();
     if (activeChat()) scrollToBottom();
     loadConfig();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') pullSync();
+    });
+    window.addEventListener('focus', pullSync);
+    if (account && account.provider === 'google' && loadGoogleToken()) syncHistory();
   }
 
   init();
