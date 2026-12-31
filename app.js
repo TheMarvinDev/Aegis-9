@@ -13,6 +13,8 @@
   const CONFIG_ENDPOINT = '/api/config';
   const HISTORY_ENDPOINT = '/api/history';
   const TOKEN_KEY = 'aegis9.google.token.v1';
+  const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+  const AUTO_PULL_MS = 30000;
   const STATE_SCOPE_PREFIX = 'aegis9.chat.state.v2:';
   const GOOGLE_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
   const DEFAULT_MODEL = 'core';
@@ -108,6 +110,7 @@
   let syncState = 'idle';
   let lastPullAt = 0;
   let expiredToastShown = false;
+  let tokenRequestPromise = null;
 
   /* ------------------------------------------------------------------ helpers */
 
@@ -354,24 +357,73 @@
     } catch (error) { /* ignore */ }
   }
 
-  function loadGoogleToken() {
+  function readGoogleTokenRecord() {
     try {
       const raw = localStorage.getItem(TOKEN_KEY);
-      if (!raw) return '';
+      if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed.token !== 'string' || !parsed.token) return '';
+      if (!parsed || typeof parsed.token !== 'string' || !parsed.token) return null;
       if (!Number.isFinite(parsed.expiresAt) || parsed.expiresAt <= Date.now() + 30000) {
         localStorage.removeItem(TOKEN_KEY);
-        return '';
+        return null;
       }
-      return parsed.token;
+      return parsed;
     } catch (error) {
-      return '';
+      return null;
     }
+  }
+
+  function loadGoogleToken() {
+    const record = readGoogleTokenRecord();
+    return record ? record.token : '';
   }
 
   function clearGoogleToken() {
     try { localStorage.removeItem(TOKEN_KEY); } catch (error) { /* ignore */ }
+  }
+
+  function requestGoogleAccessToken(promptValue) {
+    if (tokenRequestPromise) return tokenRequestPromise;
+    if (!googleClientId) return Promise.resolve(null);
+    tokenRequestPromise = loadGoogleScript().then((ready) => new Promise((resolve) => {
+      const oauth2 = ready && window.google && window.google.accounts ? window.google.accounts.oauth2 : null;
+      if (!oauth2 || typeof oauth2.initTokenClient !== 'function') { resolve(null); return; }
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        tokenRequestPromise = null;
+        resolve(value);
+      };
+      const client = oauth2.initTokenClient({
+        client_id: googleClientId,
+        scope: 'openid email profile',
+        callback: (response) => {
+          if (!response || response.error || !response.access_token) { finish(null); return; }
+          finish({ accessToken: response.access_token, expiresIn: response.expires_in });
+        },
+        error_callback: () => finish(null),
+      });
+      try {
+        client.requestAccessToken(promptValue ? { prompt: promptValue } : {});
+      } catch (error) {
+        finish(null);
+      }
+    }));
+    return tokenRequestPromise;
+  }
+
+  async function getFreshGoogleToken(force) {
+    const record = readGoogleTokenRecord();
+    if (record && !force && record.expiresAt - Date.now() > TOKEN_REFRESH_MARGIN_MS) return record.token;
+    if (!googleClientId) return record ? record.token : '';
+    const renewed = await requestGoogleAccessToken('');
+    if (renewed) {
+      saveGoogleToken(renewed.accessToken, renewed.expiresIn);
+      expiredToastShown = false;
+      return renewed.accessToken;
+    }
+    return record ? record.token : '';
   }
 
   function markDeleted(ids) {
@@ -517,8 +569,6 @@
   async function syncHistory() {
     if (!account || account.provider !== 'google') return;
     if (syncInFlight) { syncAgain = true; return; }
-    const token = loadGoogleToken();
-    if (!token) { syncState = 'expired'; updateSyncUI(); return; }
     if (stream) { scheduleSync(1500); return; }
     const startedFor = account;
 
@@ -526,22 +576,39 @@
     syncState = 'syncing';
     updateSyncUI();
     try {
-      const response = await fetch(HISTORY_ENDPOINT, {
+      let token = await getFreshGoogleToken(false);
+      if (account !== startedFor) return;
+      if (!token) {
+        syncState = 'expired';
+        if (!expiredToastShown) {
+          expiredToastShown = true;
+          showToast('Google sign-in needs a refresh. Reconnect Google in your account to sync chats.');
+        }
+        return;
+      }
+      const postHistory = (value) => fetch(HISTORY_ENDPOINT, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          Authorization: 'Bearer ' + token,
+          Authorization: 'Bearer ' + value,
         },
         body: JSON.stringify({ chats: state.chats, deleted: state.deleted || {} }),
       });
+      let response = await postHistory(token);
+      if (response.status === 401) {
+        clearGoogleToken();
+        token = await getFreshGoogleToken(true);
+        if (account !== startedFor) return;
+        if (token) response = await postHistory(token);
+      }
       if (account !== startedFor) return;
       if (response.status === 401) {
         clearGoogleToken();
         syncState = 'expired';
         if (!expiredToastShown) {
           expiredToastShown = true;
-          showToast('Google sign-in expired. Reconnect Google in your account to sync chats.');
+          showToast('Google sign-in needs a refresh. Reconnect Google in your account to sync chats.');
         }
         return;
       }
@@ -896,53 +963,32 @@
       authNotice('Google sign-in is not set up yet. Follow the short steps under the button, or use your email below.');
       return;
     }
-    loadGoogleScript().then((ready) => {
-      const oauth2 = ready && window.google && window.google.accounts ? window.google.accounts.oauth2 : null;
-      if (!oauth2 || typeof oauth2.initTokenClient !== 'function') {
-        authNotice('Could not load Google sign-in. Check your connection and try again.');
+    const button = document.querySelector('#google-signin-btn, #google-reconnect-btn, #google-use-btn');
+    if (button) button.disabled = true;
+    const resetButton = () => { if (button) button.disabled = false; };
+    requestGoogleAccessToken('select_account').then((result) => {
+      if (!result) {
+        resetButton();
+        authNotice('Google sign-in was cancelled, failed or the popup was blocked. Try again.');
         return;
       }
-      const button = document.querySelector('#google-signin-btn, #google-reconnect-btn, #google-use-btn');
-      if (button) button.disabled = true;
-      const resetButton = () => { if (button) button.disabled = false; };
-      const client = oauth2.initTokenClient({
-        client_id: googleClientId,
-        scope: 'openid email profile',
-        callback: (response) => {
-          if (!response || response.error || !response.access_token) {
-            resetButton();
-            authNotice('Google sign-in was cancelled or blocked. Try again.');
-            return;
-          }
-          const accessToken = response.access_token;
-          const expiresIn = response.expires_in;
-          fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: 'Bearer ' + accessToken },
-          })
-            .then((res) => {
-              if (!res.ok) throw new Error('bad status');
-              return res.json();
-            })
-            .then((info) => {
-              if (!info || typeof info.email !== 'string' || !info.email) throw new Error('no email');
-              completeGoogleSignIn(info, accessToken, expiresIn);
-            })
-            .catch(() => {
-              resetButton();
-              authNotice('Could not read your Google profile. Try again.');
-            });
-        },
-        error_callback: () => {
+      const accessToken = result.accessToken;
+      const expiresIn = result.expiresIn;
+      fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: 'Bearer ' + accessToken },
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error('bad status');
+          return res.json();
+        })
+        .then((info) => {
+          if (!info || typeof info.email !== 'string' || !info.email) throw new Error('no email');
+          completeGoogleSignIn(info, accessToken, expiresIn);
+        })
+        .catch(() => {
           resetButton();
-          authNotice('Google sign-in failed or the popup was blocked. Try again.');
-        },
-      });
-      try {
-        client.requestAccessToken({ prompt: 'select_account' });
-      } catch (error) {
-        resetButton();
-        authNotice('Google sign-in failed. Try again.');
-      }
+          authNotice('Could not read your Google profile. Try again.');
+        });
     });
   }
 
@@ -954,6 +1000,10 @@
           googleClientId = data.googleClientId.trim();
           if (googleClientId) loadGoogleScript();
           updateGoogleSetupNote();
+          if (googleClientId && account && account.provider === 'google') {
+            syncState = 'idle';
+            syncHistory();
+          }
         }
       })
       .catch(() => { /* local static preview has no Worker */ });
@@ -2313,7 +2363,8 @@
       if (document.visibilityState === 'visible') pullSync();
     });
     window.addEventListener('focus', pullSync);
-    if (account && account.provider === 'google' && loadGoogleToken()) syncHistory();
+    window.setInterval(pullSync, AUTO_PULL_MS);
+    if (account && account.provider === 'google') syncHistory();
   }
 
   init();
